@@ -282,7 +282,7 @@ $configs = @(
   @{ Text = "违禁词"; File = "违禁词.txt"; X = 245 },
   @{ Text = "资源ID"; File = "选择资源id.txt"; X = 325 },
   @{ Text = "兜底链接"; File = "兜底\新建文本文档.txt"; X = 405 },
-  @{ Text = "说明"; File = "使用说明-点重自动化.txt"; X = 495 }
+  @{ Text = "说明"; File = "使用说明-点重自动化.md"; X = 495 }
 )
 
 foreach ($cfg in $configs) {

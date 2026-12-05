@@ -1,6 +1,6 @@
 const { isBrowserSessionError, openContext } = require("./browser");
 const { withBrowserTask } = require("./browser-task-queue");
-const { readModeSettingsFromFile } = require("./mode-settings");
+const { readModeSettingsFromFile } = require("./run-mode");
 const { runDedicatedMode, stillUsesDedicatedMode } = require("./mode-runner");
 const { log } = require("./logger");
 const { isPendingOutputError, processBook, retryPendingOutputs } = require("./run-book");

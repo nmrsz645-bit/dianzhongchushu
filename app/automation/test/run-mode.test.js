@@ -7,7 +7,7 @@ const {
   normalizeModeSettings,
   readModeSettingsFromFile,
   writeModeSettingsToFile,
-} = require("../src/mode-settings");
+} = require("../src/run-mode");
 
 function testNormalizeDefaultsToBothEnabled() {
   assert.deepStrictEqual(normalizeModeSettings({}), {
@@ -68,4 +68,4 @@ testNormalizeRequiresAtLeastOneEnabled();
 testModeText();
 testDedicatedModesDoNotDependOnOrdinarySwitches();
 testReadWriteModeSettings();
-console.log("mode-settings tests passed");
+console.log("run-mode tests passed");

@@ -21,10 +21,10 @@ Start.cmd -> 可选 UpdateAgent --check -> app/Start-App.cmd -> app/DianzhongDes
 
 - `app/desktop/PointChongDesktop.cs`：WinForms 界面；`build-desktop.ps1` 编译 EXE，并下载/校验内置 Node 24.19.0 x64。
 - `app/automation/src/`：Node 业务自动化。`scan-once.js` 为单次扫描入口，`watch-40min.js` 为周期入口，`ai-tags.js` 生成标签。
-- `app/automation/scripts/`：`bootstrap-config.ps1` 创建本机占位文件；`self-check.ps1` 检查运行条件；`watchdog.ps1` 运行守护。
+- `app/automation/scripts/`：`initialize-local.ps1` 创建本机占位文件；`self-check.ps1` 检查运行条件；`watchdog.ps1` 运行守护。
 - `app/automation/test/`：Node 回归测试；`app/desktop/test-*.ps1` 验证内置 Node、桌面启动器与守护解析。
 - `app/.publish-exclude.txt`：完整包必须排除的用户数据目录与私密文件规则。
-- `updater/`：包含已发布的 `UpdateAgent.exe`、`enabled.flag` 与 `updater-config.json`。更新器的可重建源码和制包工具链不在本仓库；不能把本机二进制副本当作可维护的更新器源码。
+- `updater/`：包含已发布的 `UpdateAgent.exe`、`enabled.flag` 与 `updater-config.json`，以及从干净源码制备候选载荷的 `build-app-package.ps1`。历史更新器源码仍不在本仓库。
 - `TIMEOFF.md`：当前 OSS 自动更新通道、隔离升级/回滚和历史验收记录。
 
 业务链路为“按模式选书或指定书籍 → 内容与推广信息处理 → AI 标签 → 写入飞书 → 本机状态和文本保存”。状态与失败重试入口在 `automation/src/state.js`、`pending-feishu.js`、`scan-once.js`；单本/批量入口为 `run-book.js`、`run-books.js`。修复时先定位模块，保留原数据与可追溯记录，不能清队列来消除报错。
@@ -51,7 +51,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\app\desktop\test-watch
 
 ## 本机配置与安全边界
 
-先运行 `app/automation/scripts/bootstrap-config.ps1`。实际使用者再在本机私密填写：
+先运行 `app/automation/scripts/initialize-local.ps1`。实际使用者再在本机私密填写：
 
 - `app/飞书接口和链接.txt`：飞书 App ID、App Secret 和表格链接。
 - `app/选择资源id.txt`：数字资源 ID。
@@ -76,7 +76,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\app\desktop\test-watch
 - 已完成：1.1.27 修复完整包遗漏内置 Node 的问题；更新包和完整包的 OSS 发布证据见 `TIMEOFF.md`。
 - 已完成：GitHub `v1.1.27` 关联提交 `fc20f6c52dd7958bdc70724dbe64901a3da9ff4a`；完整 ZIP 为 38,845,618 字节，SHA-256 `2CFE60E0264DB2B88EAB05B72B55C2EB4551A74BD7898A427ED6830A42F78690`。文档后续推进 main，不会改变既有标签和包。
 - 既有验证：2026-10-31 同一程序源码通过 19 组 Node 测试、桌面构建、内置 Node/启动器/watchdog 运行时检查及隔离桌面启动烟测；本次只验证文档、对象与命令引用，不重跑业务。
-- 缺项：本仓库无更新器原始源码、自动更新包制包器或 OSS 发布脚本；原始工具链未找回。可以重建桌面程序并人工制作离线完整包，不能承诺独立重建/上线新的自动更新包。
+- 更新器源码仍缺失。候选应用包由 `updater/build-app-package.ps1` 生成，生产上传、已安装更新器的隔离升级和回滚仍须按发布指南逐步验收。
 - 新电脑的飞书、资源 ID、违禁词和 Chrome 登录必须由使用者私密完成；自检失败时不得硬编码或伪造。
 - 已知限制：平台扫描与兜底共用 Chrome 持久目录，必须串行；不要删除运行锁来并行化。
 - 历史风险：旧提交中曾跟踪 `app/流程记录.md`。当前 `main` 与 Release 包已将其删除并排除，但为遵守“不重写历史”的边界，旧 Git 历史不会在本次发布中被改写；如需清除历史，必须单独作安全决策并通知所有克隆方。

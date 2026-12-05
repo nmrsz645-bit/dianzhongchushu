@@ -131,7 +131,7 @@ function Check-CoreScripts {
       "src\platform-browser.js",
       "src\run-book.js",
       "src\run-books.js",
-      "src\mode-settings.js",
+      "src\run-mode.js",
       "src\mode-runner.js",
       "src\feishu-source.js",
       "src\paid-ranking.js"

@@ -119,7 +119,7 @@ internal sealed partial class MainForm : Form
         baselineMenuItem = toolsMenu.Items.Add("一键基准", null, delegate { StartNode("src\\baseline-now.js"); });
         toolsMenu.Items.Add("开机自启", null, delegate { StartPowerShell("scripts\\enable-autostart.ps1"); });
         toolsMenu.Items.Add(new ToolStripSeparator());
-        toolsMenu.Items.Add("使用说明", null, delegate { OpenConfig("使用说明-点重自动化.txt"); });
+        toolsMenu.Items.Add("使用说明", null, delegate { OpenConfig("使用说明-点重自动化.md"); });
         tools.Click += delegate { toolsMenu.Show(tools, new Point(0, tools.Height)); };
         AddButton(headerActions, "配置中心", OpenConfigurationCenter).Margin = Padding.Empty;
         header.Controls.Add(headerActions, 1, 0);

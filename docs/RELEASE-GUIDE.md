@@ -61,7 +61,7 @@ git rev-parse origin/main
 
 ```powershell
 Set-Location C:\CodexProjects\dianzhongchushu
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\app\automation\scripts\bootstrap-config.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\app\automation\scripts\initialize-local.ps1
 
 Set-Location .\app\automation
 npm.cmd ci --ignore-scripts
@@ -171,7 +171,7 @@ gh release create $tag $zip ($zip + '.sha256') --repo nmrsz645-bit/dianzhongchus
 
 ### 2.3 自动更新包与更新器：尚缺已验证的发布工具链
 
-客户端的应用更新包通常称 `app.zip`（完整应用载荷，不代表二进制差分补丁）。当前更新依赖已跟踪的 `updater\UpdateAgent.exe` 和 `updater\updater-config.json`，但**本仓库不含更新器源码、自动更新制包脚本或经过审计的更新器构建工具链**。普通 ZIP 压缩本身可以完成；缺的是固定布局、保留数据/完整性过滤与真实更新器兼容性的一套可复现发布验收。不得凭猜测上线候选 `app.zip`、替换 UpdateAgent或修改线上清单。
+客户端的更新包 `app.zip` 包含完整应用内容。历史更新器源码仍缺失。完成干净源码构建和锁定依赖安装后，可用 `updater/build-app-package.ps1` 生成候选应用包和清单。传入 `-Baseline` 时使用已验证、未写入用户数据的旧官网完整包解压目录。`-Destination` 使用新的隔离目录。`-PackageUrl` 使用本次版本化应用包的最终 HTTPS 地址，`-Notes` 填公开变更摘要。脚本复用旧更新器的真实文件保留规则，并检查旧程序文件是否会覆盖本次变更。发布前仍须用真实旧更新器完成隔离升级和回滚。
 
 仅在取得经审计的外部更新器工具链、明确生产授权和隔离验证环境后，才允许走以下顺序：
 
@@ -193,7 +193,7 @@ gh release create $tag $zip ($zip + '.sha256') --repo nmrsz645-bit/dianzhongchus
 
 均为 `1.1.27`，并有相同字段：`version`、`url`、`sha256`、`notes`、`files`。实际安全 manifest 的 `url` 指向版本化对象 `updates/dian-zhong-chu-shu/1.1.27-r1/app.zip`。后续版本应先只读读取当前 manifest 的完整 JSON，并使用更新器工具链要求的确切字段；不可由本指南推断或简化 schema。
 
-### 2.4 工具链找回审计（2026-10-31）
+### 2.4 历史工具链找回审计（2026-10-31）
 
 本机有可恢复的**完整离线包**能力，但没有可重建的**增量更新器/增量制包器**：
 

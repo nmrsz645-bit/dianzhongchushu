@@ -53,7 +53,7 @@ async function testLegacyQueueAndConfigurationRemainUnchanged() {
     },
   });
   mockModule(path.join(sourceDir, "browser-task-queue.js"), { withBrowserTask: async (_kind, work) => work() });
-  mockModule(path.join(sourceDir, "mode-settings.js"), {
+  mockModule(path.join(sourceDir, "run-mode.js"), {
     readModeSettingsFromFile: () => ({ runMode: "normal", platformEnabled: true, fallbackEnabled: false }),
     modeText: () => "platform fixture",
   });

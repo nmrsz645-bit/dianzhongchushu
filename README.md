@@ -24,7 +24,7 @@ Windows 本地桌面自动化：按普通模式、飞书表格或平台付费书
 
 首次使用按以下顺序完成：
 
-1. 在程序根目录运行 `app\automation\scripts\bootstrap-config.ps1` 创建本机配置占位文件。
+1. 在程序根目录运行 `app\automation\scripts\initialize-local.ps1` 创建本机配置占位文件。
 2. 由实际使用者在本机填写飞书、资源 ID 与违禁词配置。不得从聊天、Git 或其他电脑复制真实凭据。
 3. 从桌面程序点击“登录页面”，在 `app\ChromeProfile` 完成后台登录。
 4. 点击“一键自检”；仅全部检查通过后再由使用者决定是否运行自动化。
@@ -54,7 +54,7 @@ AI 标签可在桌面程序的“配置中心 → AI”中手动选择 `deepseek
 新电脑先运行下列命令生成**仅限本机、不会覆盖已有内容**的配置占位文件，再由用户私密填写并通过自检：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\app\automation\scripts\bootstrap-config.ps1'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\app\automation\scripts\initialize-local.ps1'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\app\automation\scripts\self-check.ps1'
 ```
 
@@ -62,7 +62,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\app\automation\script
 
 所有 Chrome 登录态、API/Webhook/密码文本、兜底状态、队列、日志、输入输出和小说目录均被 `.gitignore` 排除，不会随 Git 迁移。新电脑需由用户私密配置；不要从仓库补写这些内容。
 
-`app/.publish-exclude.txt` 和 `app/使用说明-点重自动化.txt` 属于可公开交接的发布规则与使用说明，已随源码版本控制。新增用户数据目录时，必须同步检查发布排除规则，不能让数据进入下载包。
+`app/.publish-exclude.txt` 和 `app/使用说明-点重自动化.md` 属于可公开交接的发布规则与使用说明，已随源码版本控制。新增用户数据目录时，必须同步检查发布排除规则，不能让数据进入下载包。
 
 ## 持续验证
 
@@ -70,6 +70,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\app\automation\script
 
 ## 正式发布边界
 
-本仓库可在新电脑复现源码检查、自动化测试和桌面 EXE 构建；它**不包含**共享的 Windows 更新器工具链。正式制作并上线更新包前，必须另行取得经过审计的更新器工具链，并完成隔离升级/回滚、SHA-256 和公网回读验证。不得仅因 Git 克隆成功就发布或切换 `latest.json`、`catalog.json`。
+本仓库可在新电脑复现自动化测试、桌面构建和更新候选包制备。候选包由 `updater/build-app-package.ps1` 生成；上线前用已安装的更新器完成隔离升级、数据保留、回滚和公网回读验证。更新器原始源码仍缺失。
 
 下一位维护者请先阅读 [HANDOFF.md](HANDOFF.md)、[docs/RELEASE-GUIDE.md](docs/RELEASE-GUIDE.md) 和 [TIMEOFF.md](TIMEOFF.md)。前者说明源码、完整包、测试和 GitHub 发布；发布指南明确新 Windows 电脑接手、客户端更新与下载站的边界；后者保留当前更新通道与历史验收证据。

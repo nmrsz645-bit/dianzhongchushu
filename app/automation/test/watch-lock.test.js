@@ -11,7 +11,7 @@ function mockModule(name, exports) {
 }
 
 function clearWatchModules() {
-  for (const name of ["watch-40min.js", "logger.js", "mode-settings.js", "scan-once.js", "settings.js", "process-lock.js", "browser-task-queue.js", "status-utils.js", "mode-runner.js"]) {
+  for (const name of ["watch-40min.js", "logger.js", "run-mode.js", "scan-once.js", "settings.js", "process-lock.js", "browser-task-queue.js", "status-utils.js", "mode-runner.js"]) {
     delete require.cache[require.resolve(path.join(SRC_DIR, name))];
   }
   const fallback = require.resolve(path.join(__dirname, "..", "..", "兜底", "run-once.js"));
@@ -40,7 +40,7 @@ async function testBusyWatchdogLockExitsWithoutScanning() {
   };
 
   mockModule("logger.js", { log: (message) => events.push(message) });
-  mockModule("mode-settings.js", { modeText: () => "平台+兜底", readModeSettingsFromFile: () => ({ platformEnabled: true, fallbackEnabled: true }) });
+  mockModule("run-mode.js", { modeText: () => "平台+兜底", readModeSettingsFromFile: () => ({ platformEnabled: true, fallbackEnabled: true }) });
   mockModule("scan-once.js", { scanOnce: async () => events.push("scan") });
   mockModule("settings.js", { SCAN_INTERVAL_MS: 1000 });
   mockModule("process-lock.js", {
@@ -70,7 +70,7 @@ async function testRunHonorsOnlyFallbackMode() {
   const events = [];
   mockBrowserQueue(events);
   mockModule("logger.js", { log: (message) => events.push(message) });
-  mockModule("mode-settings.js", { modeText: () => "仅兜底", readModeSettingsFromFile: () => ({ platformEnabled: false, fallbackEnabled: true }) });
+  mockModule("run-mode.js", { modeText: () => "仅兜底", readModeSettingsFromFile: () => ({ platformEnabled: false, fallbackEnabled: true }) });
   mockModule("scan-once.js", { scanOnce: async () => events.push("scan") });
   mockModule("settings.js", { SCAN_INTERVAL_MS: 1000 });
   mockModule("process-lock.js", {
@@ -96,7 +96,7 @@ async function testPlatformScanRunsBeforeFallback() {
   const events = [];
   mockBrowserQueue(events);
   mockModule("logger.js", { log: (message) => events.push(message) });
-  mockModule("mode-settings.js", { modeText: () => "平台+兜底", readModeSettingsFromFile: () => ({ platformEnabled: true, fallbackEnabled: true }) });
+  mockModule("run-mode.js", { modeText: () => "平台+兜底", readModeSettingsFromFile: () => ({ platformEnabled: true, fallbackEnabled: true }) });
   mockModule("scan-once.js", { scanOnce: async () => events.push("scan") });
   mockModule("settings.js", { SCAN_INTERVAL_MS: 1000 });
   mockModule("process-lock.js", { acquireLock: () => ({ acquired: true }), releaseLock: () => {}, watchdogLockFile: "x" });
@@ -129,7 +129,7 @@ async function testFeishuWakeIsKeptWhilePriorRoundFinishes() {
   mockBrowserQueue(events);
   mockModule("status-utils.js", { updateStatusFields: () => {}, refreshDailyStatus: () => {}, millisecondsUntilNextChinaMidnight: () => 10000 });
   mockModule("logger.js", { log: () => {} });
-  mockModule("mode-settings.js", { modeText: () => "test mode", readModeSettingsFromFile: () => mode });
+  mockModule("run-mode.js", { modeText: () => "test mode", readModeSettingsFromFile: () => mode });
   mockModule("scan-once.js", {
     scanOnce: async ({ shouldContinue }) => {
       events.push("old-book");

@@ -1,7 +1,7 @@
 const { log } = require("./logger");
 const { isBrowserSessionError } = require("./browser");
 const { withBrowserTask } = require("./browser-task-queue");
-const { modeText, readModeSettingsFromFile } = require("./mode-settings");
+const { modeText, readModeSettingsFromFile } = require("./run-mode");
 const { isFeishuTime, millisecondsUntilNextFeishuCheck, runDedicatedMode, stillUsesDedicatedMode } = require("./mode-runner");
 const { retryDueFailures, scanOnce } = require("./scan-once");
 const { SCAN_INTERVAL_MS } = require("./settings");
