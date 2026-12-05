@@ -29,18 +29,44 @@ function clearRunBookModules() {
     "process-lock.js",
     "status-utils.js",
     "text-utils.js",
-    "wechat-send-setting.js",
-    "wechat-utils.js",
   ]) {
     delete require.cache[require.resolve(path.join(SRC_DIR, name))];
   }
 }
 
-async function runProcessBook({ duplicate = false, force = false, lockBusy = false, writeFailsOnce = false } = {}) {
+async function runProcessBook({ duplicate = false, force = false, lockBusy = false, writeFailsOnce = false,
+  dedicated = false, referralFailsOnce = false, existingId = false, legacyCheckpoint = false, legacyNovelSaved = false } = {}) {
   clearRunBookModules();
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "dz-run-book-"));
   const events = [];
   const originalWriteFileSync = fs.writeFileSync;
+  const stateDirectory = dedicated ? path.join(tempDir, "mode-state") : undefined;
+  const priorNovel = path.join(tempDir, "小说原文", "测试书.txt");
+  if (dedicated) {
+    fs.mkdirSync(path.dirname(priorNovel), { recursive: true });
+    fs.writeFileSync(priorNovel, "普通模式原小说", "utf8");
+  }
+
+  const legacy = {
+    bookId: "11000000000",
+    bookName: "旧恢复书",
+    feishuBookName: "旧恢复书",
+    writeBookName: "旧恢复书",
+    startPage: "pages/index",
+    startParam: "bookId=11000000000",
+    bookFile: path.join(tempDir, "小说原文", "旧恢复书.txt"),
+    movableFile: path.join(tempDir, "可改小说", "旧恢复书.txt"),
+    novelText: "旧恢复文件原始内容",
+    feishuWrittenAt: "2026-07-09T02:30:00.000Z",
+    row: 2,
+  };
+  if (legacyNovelSaved) {
+    legacy.novelSavedAt = "2026-07-09T02:31:00.000Z";
+    for (const file of [legacy.bookFile, legacy.movableFile]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, legacy.novelText, "utf8");
+    }
+  }
 
   fs.writeFileSync = function patchedWriteFileSync(file, content, options) {
     const textFile = String(file);
@@ -62,15 +88,25 @@ async function runProcessBook({ duplicate = false, force = false, lockBusy = fal
     novelOriginalDir: path.join(tempDir, "小说原文"),
     rootDir: tempDir,
     ensureDir: (dir) => fs.mkdirSync(dir, { recursive: true }),
-    readTextFile: () => "开",
+    readTextFile: (file) => {
+      assert.doesNotMatch(file, /企业微信/, "retired configuration must not be read");
+      return "fixture";
+    },
   });
   mockModule("platform-utils.js", { todayChinaDate: () => "2026-07-09" });
-  let pendingTask = null;
+  let pendingTask = legacyCheckpoint ? legacy : null;
   mockModule("pending-feishu.js", {
     listPendingFeishu: () => pendingTask ? [pendingTask] : [],
     readPendingFeishu: () => pendingTask,
-    removePendingFeishu: () => { pendingTask = null; },
-    savePendingFeishu: (task) => (pendingTask = { ...task }),
+    removePendingFeishu: () => {
+      events.push("remove-completed-book-checkpoint");
+      pendingTask = null;
+    },
+    savePendingFeishu: (task, directory) => {
+      assert.equal(directory, stateDirectory);
+      if (legacyCheckpoint) assert.equal(task.feishuWrittenAt, legacy.feishuWrittenAt);
+      return (pendingTask = { ...task });
+    },
   });
   mockModule("process-lock.js", {
     lockFileForBook: (bookId) => `book-${bookId}.lock`,
@@ -82,14 +118,11 @@ async function runProcessBook({ duplicate = false, force = false, lockBusy = fal
     safeFileName: (name) => name,
   });
   mockModule("status-utils.js", {
-    ensureTodayOutput: () => {},
-    recordTodayOutput: () => {},
-    updateStatusFields: () => {},
+    ensureTodayOutput: () => events.push("ordinary-count"),
+    recordTodayOutput: () => events.push("ordinary-count"),
+    updateStatusFields: () => events.push("ordinary-status"),
   });
-  mockModule("wechat-send-setting.js", { isWechatSendEnabled: () => true });
-  mockModule("wechat-utils.js", {
-    sendWechatFile: async () => events.push("sendWechatFile"),
-  });
+  let referralReads = 0;
   mockModule("platform-browser.js", {
     searchBookAndOpenInfo: async () => events.push("search"),
     extractBookInfo: async () => ({ name: "测试书", description: "简介" }),
@@ -98,21 +131,31 @@ async function runProcessBook({ duplicate = false, force = false, lockBusy = fal
     readChapterText: async () => "林晚和沈砚在雨夜对质",
     openFirstChapterReferral: async () => events.push("openReferral"),
     createReferralLink: async () => events.push("createReferral"),
-    waitLatestReferral: async () => ({ startPage: "pages/index", startParam: "bookId=1" }),
+    waitLatestReferral: async () => {
+      referralReads += 1;
+      if (referralFailsOnce && referralReads === 1) throw new Error("target referral not indexed yet");
+      return { startPage: "pages/index", startParam: dedicated ? "bookId=11000000000" : "bookId=1" };
+    },
   });
   let writeAttempts = 0;
+  const feishuRows = duplicate ? [["date", "book"], ["2026-07-09", "测试书"]] : [["date", "book"]];
+  if (legacyCheckpoint) {
+    feishuRows[1] = ["2026-07-09", legacy.writeBookName, "", "", "", legacy.startPage, legacy.startParam];
+  }
   mockModule("feishu-utils.js", {
-    buildCompleteFeishuRow: ({ bookName }) => ["2026-07-09", bookName, "", "", "", "pages/index", "bookId=1"],
+    buildCompletedBookIndex: () => ({ ids: new Set(existingId ? ["11000000000"] : []) }),
+    buildCompleteFeishuRow: ({ bookName, startParam }) => ["2026-07-09", bookName, "", "", "", "pages/index", startParam],
     firstEmptyAtoGRow: () => 2,
     formatFeishuLabel: () => "《测试书》#林晚#沈砚#热门小说",
     hasBookNameInRows: () => duplicate,
     nextManualBookName: () => "《测试书》",
-    readValues: async () => (duplicate ? [["date", "book"], ["2026-07-09", "测试书"]] : []),
-    resolveFeishu: async () => ({ sheetId: "sheet1" }),
+    readValues: async () => { events.push("readFeishu"); return feishuRows; },
+    resolveFeishu: async () => { events.push("resolveFeishu"); return { sheetId: "sheet1" }; },
     writeValues: async (ctx, range, values) => {
       writeAttempts += 1;
       events.push(`writeFeishu:${values[0][1]}`);
       if (writeFailsOnce && writeAttempts === 1) throw new Error("temporary Feishu failure");
+      feishuRows[1] = values[0];
     },
   });
 
@@ -123,13 +166,19 @@ async function runProcessBook({ duplicate = false, force = false, lockBusy = fal
       page: {},
       origin: "https://example.test",
     };
-    if (writeFailsOnce) {
+    if (writeFailsOnce || referralFailsOnce) {
       await assert.rejects(
-        () => processBook("11000000000", context, { force }),
+        () => processBook("11000000000", context, { force, stateDirectory }),
         (error) => error.code === "PENDING_OUTPUT_RECOVERY"
       );
     }
-    const result = await processBook("11000000000", context, { force });
+    const result = await processBook("11000000000", context, { force, stateDirectory });
+    if (dedicated) assert.equal(fs.readFileSync(priorNovel, "utf8"), "普通模式原小说");
+    if (legacyCheckpoint) {
+      for (const file of [legacy.bookFile, legacy.movableFile]) {
+        assert.equal(fs.readFileSync(file, "utf8"), legacy.novelText);
+      }
+    }
     return { events, result, writeAttempts };
   } finally {
     fs.writeFileSync = originalWriteFileSync;
@@ -138,25 +187,24 @@ async function runProcessBook({ duplicate = false, force = false, lockBusy = fal
   }
 }
 
-async function testSavesNovelAndSendsWechatOnlyAfterFeishuWrite() {
-  const { events } = await runProcessBook();
+async function testCompletesAfterSavingNovelAndWritingFeishu() {
+  const { events, result } = await runProcessBook();
   const writeIndex = events.findIndex((event) => event.startsWith("writeFeishu:"));
   const saveIndex = events.findIndex((event) => event.startsWith("save:"));
-  const sendIndex = events.indexOf("sendWechatFile");
 
   assert(writeIndex >= 0, "should write Feishu");
   assert(saveIndex > writeIndex, "should save novel after Feishu write");
-  assert(sendIndex > saveIndex, "should send WeChat file after saving successful novel output");
+  assert.strictEqual(events.filter((event) => event.startsWith("save:")).length, 2);
+  assert.strictEqual(result.outputCompleted, true);
 }
 
-async function testDuplicateBookNameDoesNotSaveNovelOrSendWechat() {
+async function testDuplicateBookNameDoesNotSaveNovel() {
   const { events, result } = await runProcessBook({ duplicate: true });
 
   assert.strictEqual(result.duplicateSkipped, true);
   assert(!events.includes("createReferral"), "duplicate should not create referral link");
   assert(!events.some((event) => event.startsWith("writeFeishu:")), "duplicate should not write Feishu");
   assert(!events.some((event) => event.startsWith("save:")), "duplicate should not save novel files");
-  assert(!events.includes("sendWechatFile"), "duplicate should not send WeChat file");
 }
 
 async function testForcedDuplicateWritesDecoratedName() {
@@ -182,11 +230,56 @@ async function testPendingFeishuRecoveryDoesNotCreateSecondReferral() {
   assert.strictEqual(result.bookId, "11000000000");
 }
 
+async function testLegacyNotificationOnlyCheckpointCompletesWithoutRepeatingWork() {
+  const { events, result, writeAttempts } = await runProcessBook({ legacyCheckpoint: true, legacyNovelSaved: true });
+  assert.strictEqual(result.outputCompleted, true);
+  assert.strictEqual(result.recovered, true);
+  assert.strictEqual(writeAttempts, 0);
+  assert(!events.includes("search"));
+  assert(!events.includes("createReferral"));
+  assert(!events.includes("resolveFeishu"));
+  assert(!events.includes("readFeishu"));
+  assert(!events.some((event) => event.startsWith("save:")));
+  assert(events.includes("remove-completed-book-checkpoint"));
+}
+
+async function testLegacyCheckpointWithFeishuOnlyWritesMissingNovelFiles() {
+  const { events, result, writeAttempts } = await runProcessBook({ legacyCheckpoint: true, dedicated: true });
+  assert.strictEqual(result.outputCompleted, true);
+  assert.strictEqual(writeAttempts, 0);
+  assert.strictEqual(events.filter((event) => event === "resolveFeishu").length, 1);
+  assert.strictEqual(events.filter((event) => event === "readFeishu").length, 1);
+  assert(!events.includes("createReferral"));
+  assert.strictEqual(events.filter((event) => event.startsWith("save:")).length, 2);
+  assert(events.includes("remove-completed-book-checkpoint"));
+}
+
+async function testDedicatedModeResumesLinkWithoutOverwritingPriorNovel() {
+  const { events, result, writeAttempts } = await runProcessBook({ dedicated: true, referralFailsOnce: true });
+  assert.strictEqual(result.outputCompleted, true);
+  assert.strictEqual(events.filter((event) => event === "createReferral").length, 1);
+  assert.strictEqual(writeAttempts, 1);
+  assert.equal(path.basename(result.bookFile), "测试书-1.txt");
+  assert(!events.includes("ordinary-count"));
+  assert(!events.includes("ordinary-status"));
+}
+
+async function testDedicatedModeSkipsTargetBookIdEvenIfNameDiffers() {
+  const { events, result, writeAttempts } = await runProcessBook({ dedicated: true, existingId: true });
+  assert.strictEqual(result.duplicateSkipped, true);
+  assert.strictEqual(writeAttempts, 0);
+  assert(!events.includes("createReferral"));
+}
+
 (async () => {
-  await testSavesNovelAndSendsWechatOnlyAfterFeishuWrite();
-  await testDuplicateBookNameDoesNotSaveNovelOrSendWechat();
+  await testCompletesAfterSavingNovelAndWritingFeishu();
+  await testDuplicateBookNameDoesNotSaveNovel();
   await testForcedDuplicateWritesDecoratedName();
   await testBusyBookLockSkipsProcessing();
   await testPendingFeishuRecoveryDoesNotCreateSecondReferral();
+  await testLegacyNotificationOnlyCheckpointCompletesWithoutRepeatingWork();
+  await testLegacyCheckpointWithFeishuOnlyWritesMissingNovelFiles();
+  await testDedicatedModeResumesLinkWithoutOverwritingPriorNovel();
+  await testDedicatedModeSkipsTargetBookIdEvenIfNameDiffers();
   console.log("run-book-order tests passed");
 })();

@@ -1,18 +1,17 @@
-$ErrorActionPreference = "Continue"
+﻿$ErrorActionPreference = "Continue"
 
 $AutomationDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $RootDir = (Resolve-Path (Join-Path $AutomationDir "..")).Path
 $ChromeProfile = Join-Path $RootDir "ChromeProfile"
+$BundledNode = Join-Path $RootDir "runtime\node\node.exe"
+$QueuePath = Join-Path $AutomationDir "data\browser-task-queue.json"
 $CurrentPid = $PID
 
 function Normalize($Text) {
-  return [string]$Text
+  return ([string]$Text).Replace('/', '\')
 }
 
-function Is-RootAutomationCommand($CommandLine) {
-  $cmd = Normalize $CommandLine
-  $rootSlash = "$RootDir\"
-  if (-not $cmd.Contains($rootSlash)) { return $false }
+function Is-AutomationEntryCommand($CommandLine) {
   return @(
     "7x24守护运行.bat",
     "每40分钟监控.bat",
@@ -30,8 +29,41 @@ function Is-RootAutomationCommand($CommandLine) {
     "open-login.js",
     "watch-fallback.js",
     "run-once.js"
-  ) | Where-Object { $cmd.Contains($_) } | Select-Object -First 1
+  ) | Where-Object { $CommandLine -match ('(?:^|[\s"\\])' + [regex]::Escape($_) + '(?=[\s"]|$)') } | Select-Object -First 1
 }
+
+function Is-RootAutomationCommand($CommandLine, $Entry) {
+  $absolutePath = switch ($Entry) {
+    'watchdog.ps1' { Join-Path $AutomationDir 'scripts\watchdog.ps1' }
+    'run-once.js' { Join-Path $RootDir '兜底\run-once.js' }
+    'watch-fallback.js' { Join-Path $RootDir '兜底\watch-fallback.js' }
+    default {
+      if ($Entry.EndsWith('.bat')) { Join-Path $RootDir $Entry }
+      else { Join-Path $AutomationDir ('src\' + $Entry) }
+    }
+  }
+  return $CommandLine -match ('(?:^|[\s"])' + [regex]::Escape($absolutePath) + '(?=[\s"]|$)')
+}
+
+function Read-QueueOwners {
+  $owners = @{}
+  try {
+    $queue = Get-Content -LiteralPath $QueuePath -Encoding UTF8 -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    foreach ($task in @($queue.active) + @($queue.waiting)) {
+      if ($task -and $task.pid -and $task.queuedAt) {
+        $owners[[int]$task.pid] = @{
+          QueuedAt = [DateTimeOffset]::Parse($task.queuedAt)
+          Active = ($queue.active -and $task.id -eq $queue.active.id)
+        }
+      }
+    }
+  } catch {}
+  return $owners
+}
+
+$queueOwners = Read-QueueOwners
+$escapedProfile = [regex]::Escape($ChromeProfile)
+$profileArgument = '(?:^|\s)(?:"--user-data-dir=' + $escapedProfile + '"|--user-data-dir=(?:"' + $escapedProfile + '"|' + $escapedProfile + '))(?=\s|$)'
 
 function Is-DirectTargetProcess($Process) {
   $name = [string]$Process.Name
@@ -39,10 +71,21 @@ function Is-DirectTargetProcess($Process) {
   if (-not $cmd) { return $false }
   if ($Process.ProcessId -eq $CurrentPid) { return $false }
 
-  if (($name -in @("node.exe", "powershell.exe", "pwsh.exe", "cmd.exe")) -and (Is-RootAutomationCommand $cmd)) {
-    return $true
+  $entry = Is-AutomationEntryCommand $cmd
+  if ($name -in @("node.exe", "powershell.exe", "pwsh.exe", "cmd.exe") -and $entry) {
+    if (Is-RootAutomationCommand $cmd $entry) {
+      return $true
+    }
+    if ($name -eq "node.exe") {
+      if ((Normalize $Process.ExecutablePath) -eq $BundledNode) { return $true }
+      $owner = $queueOwners[[int]$Process.ProcessId]
+      # The creation-time check prevents stopping a different process after a PID is reused.
+      if ($owner -and $Process.CreationDate -and ([DateTimeOffset]$Process.CreationDate) -le $owner.QueuedAt) {
+        return $true
+      }
+    }
   }
-  if (($name -eq "chrome.exe") -and $cmd.Contains($ChromeProfile)) {
+  if (($name -eq "chrome.exe") -and $cmd -match $profileArgument) {
     return $true
   }
   return $false
@@ -58,6 +101,8 @@ function Add-Descendants($AllProcesses, $SeedIds) {
     foreach ($process in $AllProcesses) {
       if ($targetIds.ContainsKey([int]$process.ProcessId)) { continue }
       if ($targetIds.ContainsKey([int]$process.ParentProcessId)) {
+        $parent = $AllProcesses | Where-Object { $_.ProcessId -eq $process.ParentProcessId } | Select-Object -First 1
+        if ($parent.CreationDate -and $process.CreationDate -and $process.CreationDate -lt $parent.CreationDate) { continue }
         $targetIds[[int]$process.ProcessId] = $true
         $changed = $true
       }
@@ -71,7 +116,16 @@ Write-Host "Stopping Dianzhong automation processes under: $RootDir"
 $all = Get-CimInstance Win32_Process
 $direct = $all | Where-Object { Is-DirectTargetProcess $_ }
 $targetIds = Add-Descendants $all ($direct | Select-Object -ExpandProperty ProcessId)
-$targets = $all | Where-Object { $targetIds -contains [int]$_.ProcessId } | Sort-Object ProcessId -Descending
+$targets = $all | Where-Object { $targetIds -contains [int]$_.ProcessId } | Sort-Object -Property @{
+  Expression = {
+    if ($_.Name -in @("powershell.exe", "pwsh.exe") -and $_.CommandLine -match "watchdog\.ps1") { return 0 }
+    if ($_.Name -eq "node.exe") {
+      if ($queueOwners[[int]$_.ProcessId].Active) { return 2 }
+      return 1
+    }
+    return 3
+  }
+}, @{ Expression = 'ProcessId'; Descending = $true }
 
 if (-not $targets) {
   Write-Host "No matching process found."
@@ -89,9 +143,3 @@ foreach ($target in $targets) {
 }
 
 Write-Host "Stop command completed."
-
-$DataDir = Join-Path $AutomationDir "data"
-Remove-Item -LiteralPath (Join-Path $DataDir "watchdog.lock") -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath (Join-Path $DataDir "watchdog-ps.lock") -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath (Join-Path $DataDir "locks") -Recurse -Force -ErrorAction SilentlyContinue
-Write-Host "Lock files cleaned."

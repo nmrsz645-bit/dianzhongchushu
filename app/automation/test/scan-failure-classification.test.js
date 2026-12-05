@@ -10,7 +10,7 @@ function mockModule(name, exports) {
 
 function clearModules() {
   for (const name of [
-    "scan-once.js", "browser.js", "logger.js", "notification-utils.js", "run-book.js",
+    "scan-once.js", "browser.js", "logger.js", "run-book.js",
     "settings.js", "status-utils.js", "platform-utils.js", "platform-browser.js", "state.js",
   ]) delete require.cache[require.resolve(path.join(SRC_DIR, name))];
 }
@@ -20,7 +20,6 @@ async function runCase(error) {
   let queueWrites = 0;
   mockModule("browser.js", { isBrowserSessionError: (value) => value?.code === "BROWSER_SESSION_UNAVAILABLE", openContext: async () => ({}) });
   mockModule("logger.js", { log: () => {} });
-  mockModule("notification-utils.js", { flushWechatNotifications: async () => {}, notifyOrQueueWechat: async () => {} });
   mockModule("run-book.js", {
     isPendingOutputError: (value) => value?.code === "PENDING_OUTPUT_RECOVERY",
     processBook: async () => { throw error; },

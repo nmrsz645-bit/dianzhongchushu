@@ -15,7 +15,6 @@ function Ensure-Template([string]$Name, [string]$Content) {
 }
 
 Ensure-Template ((Name @(0x7F51, 0x5740)) + ".txt") "https://admin.wqxsw.com/"
-Ensure-Template ((Name @(0x4F01, 0x4E1A, 0x5FAE, 0x4FE1)) + ".txt") "Fill the WeCom webhook URL"
 Ensure-Template ((Name @(0x98DE, 0x4E66, 0x63A5, 0x53E3, 0x548C, 0x94FE, 0x63A5)) + ".txt") "Fill Feishu App ID, App Secret, and sheet URL"
 Ensure-Template ((Name @(0x9009, 0x62E9, 0x8D44, 0x6E90)) + "id.txt") "Fill numeric resource ID"
 Ensure-Template ((Name @(0x8FDD, 0x7981, 0x8BCD)) + ".txt") ""

@@ -4,9 +4,11 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Management;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 internal static class Program
@@ -20,22 +22,60 @@ internal static class Program
     }
 }
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
     private readonly string root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
     private readonly string automation;
     private readonly string node;
+    private static readonly Color Ink = Color.FromArgb(24, 37, 56);
+    private static readonly Color Muted = Color.FromArgb(77, 94, 115);
+    private static readonly Color Border = Color.FromArgb(211, 222, 235);
+    private static readonly Color Accent = Color.FromArgb(33, 82, 173);
+    private static readonly Color ErrorInk = Color.FromArgb(151, 30, 46);
+    private static readonly Color ErrorSurface = Color.FromArgb(255, 237, 239);
     private readonly Label state = new Label();
+    private readonly Label stateDetail = new Label();
     private readonly Label summary = new Label();
+    private readonly Label modeNotice = new Label();
+    private readonly Label completedMetric = new Label();
+    private readonly Label pendingMetric = new Label();
+    private readonly Label retryMetric = new Label();
+    private readonly Label failureMetric = new Label();
     private readonly CheckBox platform = new CheckBox { Text = "平台扫描出书", AutoSize = true };
     private readonly CheckBox fallback = new CheckBox { Text = "兜底链接出书", AutoSize = true };
+    private readonly ComboBox runMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 146, AccessibleName = "运行模式" };
+    private readonly TextBox feishuSource = new TextBox { Dock = DockStyle.Fill, AccessibleName = "飞书来源表链接" };
+    private readonly NumericUpDown paidTopCount = new NumericUpDown
+    {
+        Minimum = 1, Maximum = Int32.MaxValue, Value = 20, Width = 83, AccessibleName = "榜单名次数量",
+    };
     private readonly TextBox mainLog = NewLogBox();
     private readonly TextBox watchdogLog = NewLogBox();
     private readonly TextBox fallbackLog = NewLogBox();
     private readonly TextBox statusBox = NewInfoBox();
-    private readonly TextBox todayCountsBox = NewInfoBox();
-    private readonly TextBox fallbackBox = NewInfoBox();
+    private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
+    private readonly ToolTip statusTip = new ToolTip();
     private readonly Timer timer = new Timer { Interval = 5000 };
+    private Button saveModeButton;
+    private TableLayoutPanel healthPanel;
+    private TabControl tabs;
+    private TabPage detailsTab;
+    private ContextMenuStrip toolsMenu;
+    private ToolStripItem baselineMenuItem;
+    private TableLayoutPanel modeOptionsHost;
+    private Control normalModeOptions;
+    private Control feishuModeOptions;
+    private Control rankingModeOptions;
+    private bool savedPlatform = true;
+    private bool savedFallback = true;
+    private string savedRunMode = NormalMode;
+    private string savedFeishuSource = "";
+    private int savedPaidTopCount = 20;
+    private bool modeAvailable;
+    private bool updatingMode;
+    private const string NormalMode = "normal";
+    private const string FeishuMode = "feishu";
+    private const string PaidRankingMode = "paid-ranking";
     private const string DefaultAliyunChatEndpoint = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
     private const string DefaultAliyunModel = "deepseek-v4-flash-0731";
 
@@ -48,99 +88,227 @@ internal sealed class MainForm : Form
 
         Text = "点重自动化";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(960, 680);
-        Size = new Size(1120, 760);
+        MinimumSize = new Size(690, 510);
+        ClientSize = new Size(930, 610);
         Font = new Font("Microsoft YaHei UI", 9F);
+        ForeColor = Ink;
+        BackColor = Color.FromArgb(241, 245, 250);
 
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(8) };
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 116));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 230));
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(18, 13, 18, 15),
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (var row = 0; row < 4; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
         Controls.Add(layout);
 
-        var top = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(6, 4, 6, 2) };
-        top.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-        top.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-        top.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-        layout.Controls.Add(top, 0, 0);
+        var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 0, 0, 12) };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.Controls.Add(new Label
+        {
+            Text = "点重自动化", AutoSize = true, Anchor = AnchorStyles.Left, Margin = Padding.Empty,
+            Font = new Font("Microsoft YaHei UI", 18F, FontStyle.Bold),
+        }, 0, 0);
+        var headerActions = NewActionRow();
+        headerActions.WrapContents = false;
+        var tools = AddButton(headerActions, "工具", null);
+        toolsMenu = new ContextMenuStrip();
+        toolsMenu.Items.Add("一键自检", null, RunSelfCheck);
+        baselineMenuItem = toolsMenu.Items.Add("一键基准", null, delegate { StartNode("src\\baseline-now.js"); });
+        toolsMenu.Items.Add("开机自启", null, delegate { StartPowerShell("scripts\\enable-autostart.ps1"); });
+        toolsMenu.Items.Add(new ToolStripSeparator());
+        toolsMenu.Items.Add("使用说明", null, delegate { OpenConfig("使用说明-点重自动化.txt"); });
+        tools.Click += delegate { toolsMenu.Show(tools, new Point(0, tools.Height)); };
+        AddButton(headerActions, "配置中心", OpenConfigurationCenter).Margin = Padding.Empty;
+        header.Controls.Add(headerActions, 1, 0);
+        layout.Controls.Add(header, 0, 0);
 
-        var title = new Label { Text = "点重自动化", Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Bold), AutoSize = true };
-        state.AutoSize = true; state.Margin = new Padding(18, 8, 0, 0); state.ForeColor = Color.DimGray;
-        var heading = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-        heading.Controls.Add(title); heading.Controls.Add(state);
-        top.Controls.Add(heading, 0, 0);
+        var actionsPanel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, BackColor = Color.White,
+            Padding = new Padding(12, 10, 12, 7), Margin = new Padding(0, 0, 0, 10),
+        };
+        var actions = NewActionRow();
+        var start = AddButton(actions, "启动 7×24", StartWatchdog);
+        start.BackColor = Accent;
+        start.ForeColor = Color.White;
+        start.FlatAppearance.BorderColor = Accent;
+        start.FlatAppearance.MouseOverBackColor = Color.FromArgb(26, 66, 141);
+        AddButton(actions, "停止全部", StopAll).ForeColor = ErrorInk;
+        AddButton(actions, "运行一次", RunOnce);
+        AddButton(actions, "批量处理书籍", RunBatchBooks);
+        AddButton(actions, "登录页面", delegate { StartNode("src\\open-login.js"); });
+        actionsPanel.Controls.Add(actions, 0, 0);
 
-        var controls = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-        AddButton(controls, "启动 7x24", StartWatchdog);
-        AddButton(controls, "停止全部", StopAll);
-        AddButton(controls, "运行一次", delegate { StartNode("src\\scan-once.js"); });
-        AddButton(controls, "登录页面", delegate { StartNode("src\\open-login.js"); });
-        AddButton(controls, "一键基准", delegate { StartNode("src\\baseline-now.js"); });
-        AddButton(controls, "一键自检", RunSelfCheck);
-        AddButton(controls, "开机自启", delegate { StartPowerShell("scripts\\enable-autostart.ps1"); });
-        top.Controls.Add(controls, 0, 1);
+        var modes = NewActionRow();
+        modes.Controls.Add(new Label { Text = "运行模式", AutoSize = true, Margin = new Padding(0, 9, 12, 0) });
+        runMode.Items.AddRange(new object[] { RunModeLabel(NormalMode), RunModeLabel(FeishuMode), RunModeLabel(PaidRankingMode) });
+        runMode.Margin = new Padding(0, 5, 10, 5);
+        modes.Controls.Add(runMode);
+        saveModeButton = AddButton(modes, "保存模式", SaveMode);
+        modeNotice.AutoSize = true;
+        modeNotice.Margin = new Padding(0, 9, 0, 0);
+        modes.Controls.Add(modeNotice);
+        actionsPanel.Controls.Add(modes, 0, 1);
+        actionsPanel.Controls.Add(CreateModeOptions(), 0, 2);
+        summary.AutoSize = true;
+        summary.Margin = Padding.Empty;
+        summary.ForeColor = Muted;
+        summary.Visible = false;
+        summary.TextChanged += delegate { summary.Visible = summary.Text.Length > 0; };
+        actionsPanel.Controls.Add(summary, 0, 3);
+        layout.Controls.Add(actionsPanel, 0, 1);
 
-        var lower = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-        platform.Margin = new Padding(3, 5, 4, 0); fallback.Margin = new Padding(8, 5, 10, 0);
-        lower.Controls.Add(platform); lower.Controls.Add(fallback);
-        AddButton(lower, "保存模式", SaveMode);
-        AddButton(lower, "批量处理书籍", RunBatchBooks);
-        summary.AutoSize = true; summary.Margin = new Padding(24, 6, 0, 0); summary.ForeColor = Color.DimGray;
-        lower.Controls.Add(summary);
-        top.Controls.Add(lower, 0, 2);
+        healthPanel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, MinimumSize = new Size(0, 64),
+            Padding = new Padding(12, 8, 12, 8), Margin = new Padding(0, 0, 0, 10),
+        };
+        healthPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        healthPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        state.AutoSize = true;
+        state.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold);
+        state.Margin = new Padding(0, 0, 0, 3);
+        healthPanel.Controls.Add(state, 0, 0);
+        var openLog = new LinkLabel
+        {
+            Text = "查看守护日志", AutoSize = true, LinkColor = Accent, Anchor = AnchorStyles.Right,
+            Margin = new Padding(12, 0, 0, 0),
+        };
+        openLog.LinkClicked += delegate { tabs.SelectedIndex = 1; };
+        healthPanel.Controls.Add(openLog, 1, 0);
+        stateDetail.AutoEllipsis = true;
+        stateDetail.Dock = DockStyle.Fill;
+        stateDetail.Height = 20;
+        stateDetail.Margin = Padding.Empty;
+        healthPanel.Controls.Add(stateDetail, 0, 1);
+        healthPanel.SetColumnSpan(stateDetail, 2);
+        browserQueueNotice.AutoSize = true;
+        browserQueueNotice.ForeColor = Muted;
+        browserQueueNotice.Margin = new Padding(0, 2, 0, 0);
+        healthPanel.Controls.Add(browserQueueNotice, 0, 2);
+        healthPanel.SetColumnSpan(browserQueueNotice, 2);
+        layout.Controls.Add(healthPanel, 0, 2);
 
-        var statusLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Padding = new Padding(6, 0, 6, 4) };
-        statusLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
-        statusLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
-        statusLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
-        var statusGroup = new GroupBox { Text = "运行状态", Dock = DockStyle.Fill };
-        statusGroup.Controls.Add(statusBox);
-        var todayCountsGroup = new GroupBox { Text = "\u4eca\u65e5\u7edf\u8ba1", Dock = DockStyle.Fill };
-        var todayCountsLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(2) };
-        todayCountsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        todayCountsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-        todayCountsLayout.Controls.Add(todayCountsBox, 0, 0);
-        var terminalDetailsButton = new Button { Text = "\u67e5\u770b\u5f7b\u5e95\u5931\u8d25\u8be6\u60c5", AutoSize = true, Anchor = AnchorStyles.Right, Height = 27 };
-        terminalDetailsButton.Click += ShowTerminalFailureDetails;
-        todayCountsLayout.Controls.Add(terminalDetailsButton, 0, 1);
-        todayCountsGroup.Controls.Add(todayCountsLayout);
-        var fallbackGroup = new GroupBox { Text = "兜底状态", Dock = DockStyle.Fill };
-        fallbackGroup.Controls.Add(fallbackBox);
-        statusLayout.Controls.Add(statusGroup, 0, 0);
-        statusLayout.Controls.Add(todayCountsGroup, 1, 0);
-        statusLayout.Controls.Add(fallbackGroup, 2, 0);
-        layout.Controls.Add(statusLayout, 0, 1);
+        var metrics = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4, Margin = new Padding(0, 0, 0, 10) };
+        for (var column = 0; column < 4; column++) metrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+        metrics.Controls.Add(NewMetric("今日完成", completedMetric), 0, 0);
+        metrics.Controls.Add(NewMetric("待处理", pendingMetric), 1, 0);
+        metrics.Controls.Add(NewMetric("重试中", retryMetric), 2, 0);
+        var failures = NewMetric("彻底失败", failureMetric);
+        failures.Margin = Padding.Empty;
+        var failureDetails = new LinkLabel
+        {
+            Text = "查看失败详情", AutoSize = true, LinkColor = Accent, Margin = new Padding(0, 1, 0, 0),
+        };
+        failureDetails.LinkClicked += delegate { ShowTerminalFailureDetails(null, EventArgs.Empty); };
+        failures.Controls.Add(failureDetails, 0, 2);
+        metrics.Controls.Add(failures, 3, 0);
+        layout.Controls.Add(metrics, 0, 3);
 
-        var tabs = new TabControl { Dock = DockStyle.Fill, Padding = new Point(12, 5) };
+        tabs = new TabControl { Dock = DockStyle.Fill, Padding = new Point(12, 5), Margin = Padding.Empty };
         tabs.TabPages.Add(NewTab("运行日志", mainLog));
         tabs.TabPages.Add(NewTab("守护日志", watchdogLog));
         tabs.TabPages.Add(NewTab("兜底日志", fallbackLog));
-        layout.Controls.Add(tabs, 0, 2);
+        detailsTab = NewTab("运行详情", statusBox);
+        tabs.TabPages.Add(detailsTab);
+        tabs.TabPages.Add(CreateBatchResultsPage());
+        tabs.SelectedIndexChanged += delegate
+        {
+            metrics.Visible = tabs.SelectedTab != batchResultsTab;
+            if (tabs.SelectedTab == detailsTab) RefreshDetails();
+            if (tabs.SelectedTab == batchResultsTab) RefreshBatchResults();
+        };
+        layout.Controls.Add(tabs, 0, 4);
 
-        var config = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(6, 12, 6, 4), WrapContents = true, AutoScroll = true };
-        AddButton(config, "网址", delegate { OpenConfig("网址.txt"); });
-        AddButton(config, "飞书", delegate { OpenConfig("飞书接口和链接.txt"); });
-        AddButton(config, "企业微信", delegate { OpenConfig("企业微信.txt"); });
-        AddButton(config, "微信开关", delegate { OpenConfig("企业微信发送开关.txt"); });
-        AddButton(config, "DeepSeek", delegate { OpenConfig("DeepSeek接口.txt"); });
-        AddButton(config, "违禁词", delegate { OpenConfig("违禁词.txt"); });
-        AddButton(config, "资源 ID", delegate { OpenConfig("选择资源id.txt"); });
-        AddButton(config, "兜底链接", delegate { OpenConfig(Path.Combine("兜底", "新建文本文档.txt")); });
-        AddButton(config, "使用说明", delegate { OpenConfig("使用说明-点重自动化.txt"); });
-        config.Controls.Clear();
-        AddButton(config, "\u914d\u7f6e\u4e2d\u5fc3", OpenConfigurationCenter);
-        AddButton(config, "\u4f7f\u7528\u8bf4\u660e", delegate { OpenConfig("\u4f7f\u7528\u8bf4\u660e-\u70b9\u91cd\u81ea\u52a8\u5316.txt"); });
-        layout.Controls.Add(config, 0, 3);
-
+        platform.CheckedChanged += delegate { if (!updatingMode) ShowModeNotice(); };
+        fallback.CheckedChanged += delegate { if (!updatingMode) ShowModeNotice(); };
+        runMode.SelectedIndexChanged += delegate { if (!updatingMode) ShowModeNotice(); };
+        feishuSource.TextChanged += delegate { if (!updatingMode) ShowModeNotice(); };
+        paidTopCount.ValueChanged += delegate { if (!updatingMode) ShowModeNotice(); };
+        paidTopCount.TextChanged += delegate { if (!updatingMode) ShowModeNotice(); };
+        RefreshMode();
         timer.Tick += delegate { RefreshUi(); };
+        FormClosed += delegate
+        {
+            timer.Dispose();
+            toolsMenu.Dispose();
+            statusTip.Dispose();
+            foreach (var options in new[] { normalModeOptions, feishuModeOptions, rankingModeOptions })
+                if (options.Parent == null) options.Dispose();
+        };
         timer.Start();
         RefreshUi();
     }
 
+    private static FlowLayoutPanel NewActionRow()
+    {
+        return new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty,
+        };
+    }
+
+    private Control CreateModeOptions()
+    {
+        modeOptionsHost = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 1, Margin = Padding.Empty };
+        modeOptionsHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        modeOptionsHost.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var normal = NewActionRow();
+        platform.Margin = new Padding(0, 5, 12, 5);
+        fallback.Margin = new Padding(0, 5, 12, 5);
+        normal.Controls.Add(platform);
+        normal.Controls.Add(fallback);
+        normalModeOptions = normal;
+
+        var feishu = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
+        feishu.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        feishu.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        feishu.Controls.Add(new Label { Text = "飞书来源表", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+        feishu.Controls.Add(feishuSource, 1, 0);
+        var hint = new Label
+        {
+            Text = "北京时间 10:30 后处理当天书籍 · B 列日期，F 列书籍 ID",
+            AutoSize = true, ForeColor = Muted, Margin = new Padding(3, 2, 0, 4),
+        };
+        feishu.Controls.Add(hint, 1, 1);
+        feishuModeOptions = feishu;
+
+        var ranking = NewActionRow();
+        ranking.Controls.Add(new Label { Text = "当日实时榜单前", AutoSize = true, Margin = new Padding(0, 6, 6, 2) });
+        paidTopCount.Margin = new Padding(0, 3, 7, 2);
+        ranking.Controls.Add(paidTopCount);
+        ranking.Controls.Add(new Label { Text = "名 · 已处理的跳过", AutoSize = true, ForeColor = Muted, Margin = new Padding(0, 6, 0, 2) });
+        rankingModeOptions = ranking;
+        return modeOptionsHost;
+    }
+
+    private static TableLayoutPanel NewMetric(string title, Label value)
+    {
+        var panel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, BackColor = Color.White,
+            Margin = new Padding(0, 0, 8, 0), Padding = new Padding(12, 8, 12, 7),
+        };
+        panel.Controls.Add(new Label { Text = title, AutoSize = true, ForeColor = Muted, Margin = Padding.Empty }, 0, 0);
+        value.Text = "—";
+        value.Font = new Font("Microsoft YaHei UI", 18F, FontStyle.Bold);
+        value.AutoSize = true;
+        value.Margin = Padding.Empty;
+        panel.Controls.Add(value, 0, 1);
+        return panel;
+    }
+
     private static TextBox NewLogBox()
     {
-        return new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Dock = DockStyle.Fill, Font = new Font("Consolas", 9F) };
+        return new TextBox
+        {
+            Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false,
+            Dock = DockStyle.Fill, Font = new Font("Consolas", 9F), BackColor = Color.White, ForeColor = Ink,
+        };
     }
 
     private static TextBox NewInfoBox()
@@ -153,18 +321,35 @@ internal sealed class MainForm : Form
         var page = new TabPage(title); page.Controls.Add(content); return page;
     }
 
-    private static void AddButton(FlowLayoutPanel panel, string text, EventHandler action)
+    private static Button AddButton(FlowLayoutPanel panel, string text, EventHandler action)
     {
-        var button = new Button { Text = text, AutoSize = true, Height = 28, Margin = new Padding(0, 0, 8, 0) };
-        button.Click += action; panel.Controls.Add(button);
+        var button = new Button
+        {
+            Text = text, AutoSize = true, MinimumSize = new Size(0, 30), Padding = new Padding(8, 0, 8, 0),
+            Margin = new Padding(0, 0, 8, 5), FlatStyle = FlatStyle.Flat, BackColor = Color.White, ForeColor = Ink,
+        };
+        button.FlatAppearance.BorderColor = Border;
+        if (action != null) button.Click += action;
+        panel.Controls.Add(button);
+        return button;
     }
 
     private void EnsureFiles()
     {
         Directory.CreateDirectory(Path.Combine(root, "兜底"));
-        EnsureFile("自动化模式.json", "{\r\n  \"platformEnabled\": true,\r\n  \"fallbackEnabled\": true\r\n}");
+        var modePath = Path.Combine(root, "自动化模式.json");
+        if (!File.Exists(modePath))
+        {
+            try
+            {
+                using (var stream = new FileStream(modePath, FileMode.CreateNew, FileAccess.Write))
+                using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+                    writer.Write("{\r\n  \"platformEnabled\": true,\r\n  \"fallbackEnabled\": true\r\n}");
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
         EnsureFile("网址.txt", "https://admin.wqxsw.com/");
-        EnsureFile("企业微信.txt", "");
         EnsureFile("飞书接口和链接.txt", "");
         EnsureFile("DeepSeek接口.txt", "启用：否\r\nAPI Key：\r\n模型：deepseek-chat");
         EnsureFile("网站密码.txt", "");
@@ -219,69 +404,193 @@ internal sealed class MainForm : Form
 
     private void StartNode(string script, string arguments = "")
     {
-        if (!File.Exists(node)) { MessageBox.Show("内置 Node 运行时缺失，请使用完整桌面版安装包。", "点重自动化", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+        using (var process = LaunchNode(script, arguments))
+            if (process != null) RefreshUi();
+    }
+
+    private Process LaunchNode(string script, string arguments)
+    {
+        if (!File.Exists(node)) { MessageBox.Show("内置 Node 运行时缺失，请使用完整桌面版安装包。", "点重自动化", MessageBoxButtons.OK, MessageBoxIcon.Error); return null; }
         var target = Path.Combine(automation, script);
-        if (!File.Exists(target)) { MessageBox.Show("找不到任务脚本：" + target, "点重自动化", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
-        Process.Start(NewProcess(node, "\"" + target + "\" " + arguments, false));
-        RefreshUi();
+        if (!File.Exists(target)) { MessageBox.Show("找不到任务脚本：" + target, "点重自动化", MessageBoxButtons.OK, MessageBoxIcon.Error); return null; }
+        try
+        {
+            return Process.Start(NewProcess(node, "\"" + target + "\" " + arguments, false));
+        }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            MessageBox.Show("无法启动任务。\r\n" + error.Message, "点重自动化", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return null;
+        }
     }
 
     private void StartWatchdog(object sender, EventArgs e)
     {
-        SaveMode(null, EventArgs.Empty);
-        StartPowerShell("scripts\\watchdog.ps1");
+        if (TrySaveMode()) StartPowerShell("scripts\\watchdog.ps1");
+    }
+
+    private void RunOnce(object sender, EventArgs e)
+    {
+        if (TrySaveMode()) StartNode("src\\scan-once.js");
     }
 
     private void StopAll(object sender, EventArgs e) { StartPowerShell("scripts\\stop-all.ps1"); }
 
     private void SaveMode(object sender, EventArgs e)
     {
-        if (!platform.Checked && !fallback.Checked) { MessageBox.Show("至少选择一个出书模式。", "点重自动化", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-        File.WriteAllText(Path.Combine(root, "自动化模式.json"), string.Format("{{\r\n  \"platformEnabled\": {0},\r\n  \"fallbackEnabled\": {1}\r\n}}", platform.Checked.ToString().ToLowerInvariant(), fallback.Checked.ToString().ToLowerInvariant()), new UTF8Encoding(true));
-        RefreshUi();
+        if (TrySaveMode()) RefreshUi();
     }
 
-    private void RunBatchBooks(object sender, EventArgs e)
+    private bool HasModeEdits()
     {
-        using (var dialog = new Form { Text = "批量处理书籍", StartPosition = FormStartPosition.CenterParent, Size = new Size(440, 420), MinimumSize = new Size(440, 420), Font = Font })
+        return platform.Checked != savedPlatform || fallback.Checked != savedFallback || SelectedRunMode() != savedRunMode ||
+            feishuSource.Text.Trim() != savedFeishuSource || TopCount() != savedPaidTopCount;
+    }
+
+    private string SelectedRunMode()
+    {
+        if (runMode.SelectedIndex == 1) return FeishuMode;
+        if (runMode.SelectedIndex == 2) return PaidRankingMode;
+        return NormalMode;
+    }
+
+    private static string RunModeLabel(string mode)
+    {
+        if (mode == FeishuMode) return "飞书表格模式";
+        if (mode == PaidRankingMode) return "付费榜单模式";
+        return "正常模式";
+    }
+
+    private int TopCount()
+    {
+        int count;
+        return Int32.TryParse(paidTopCount.Text, out count) && count > 0 ? count : 0;
+    }
+
+    private void RefreshMode()
+    {
+        var mode = ReadObject(Path.Combine(root, "自动化模式.json"));
+        modeAvailable = mode != null;
+        if (modeAvailable)
         {
-            var input = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Font = new Font("Consolas", 10F) };
-            var hint = new Label { Text = "每行一个书籍 ID。人工批量处理会重新出书；重复书名依次写为《书名》、《书名》-、《书名》--。", Dock = DockStyle.Top, Height = 48, Padding = new Padding(10, 8, 10, 0) };
-            var start = new Button { Text = "开始批量处理", Dock = DockStyle.Right, Width = 110 };
-            var cancel = new Button { Text = "取消", Dock = DockStyle.Right, Width = 70 };
-            var actions = new Panel { Dock = DockStyle.Bottom, Height = 44, Padding = new Padding(10, 8, 10, 8) };
-            actions.Controls.Add(start); actions.Controls.Add(cancel);
-            dialog.Controls.Add(input); dialog.Controls.Add(hint); dialog.Controls.Add(actions);
-            cancel.Click += delegate { dialog.Close(); };
-            start.Click += delegate
-            {
-                var ids = new List<string>();
-                var seen = new HashSet<string>();
-                foreach (var line in input.Lines)
-                {
-                    var id = line.Trim();
-                    if (!Regex.IsMatch(id, "^\\d+$")) continue;
-                    if (seen.Add(id)) ids.Add(id);
-                }
-                if (ids.Count == 0) { MessageBox.Show("请每行输入一个纯数字书籍 ID。", "点重自动化", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-                var directory = Path.Combine(automation, "data");
-                Directory.CreateDirectory(directory);
-                var file = Path.Combine(directory, "manual-book-ids.txt");
-                File.WriteAllLines(file, ids.ToArray(), new UTF8Encoding(false));
-                StartNode("src\\run-books.js", "\"" + file + "\"");
-                summary.Text = "已开始批量处理 " + ids.Count + " 本";
-                dialog.Close();
-            };
-            dialog.ShowDialog(this);
+            // Match the automation reader: omitted keys default to enabled.
+            savedPlatform = ModeEnabled(mode, "platformEnabled");
+            savedFallback = ModeEnabled(mode, "fallbackEnabled");
+            var storedMode = ReadString(mode, "runMode");
+            savedRunMode = storedMode == FeishuMode || storedMode == PaidRankingMode ? storedMode : NormalMode;
+            modeAvailable = storedMode.Length == 0 || storedMode == savedRunMode;
+            savedFeishuSource = ReadString(mode, "feishuSourceUrl").Trim();
+            var count = ReadCount(mode, "paidTopCount").GetValueOrDefault();
+            savedPaidTopCount = count > 0 ? count : 20;
         }
+
+        updatingMode = true;
+        platform.Checked = savedPlatform;
+        fallback.Checked = savedFallback;
+        runMode.SelectedIndex = savedRunMode == FeishuMode ? 1 : savedRunMode == PaidRankingMode ? 2 : 0;
+        if (feishuSource.Text != savedFeishuSource) feishuSource.Text = savedFeishuSource;
+        if (paidTopCount.Value != savedPaidTopCount) paidTopCount.Value = savedPaidTopCount;
+        updatingMode = false;
+        ShowModeNotice();
+    }
+
+    private static bool ModeEnabled(Dictionary<string, object> mode, string name)
+    {
+        object value;
+        return !mode.TryGetValue(name, out value) || !Equals(value, false);
+    }
+
+    private void ShowModeNotice()
+    {
+        var mode = SelectedRunMode();
+        var options = mode == FeishuMode ? feishuModeOptions : mode == PaidRankingMode ? rankingModeOptions : normalModeOptions;
+        if (options.Parent != modeOptionsHost)
+        {
+            modeOptionsHost.SuspendLayout();
+            modeOptionsHost.Controls.Clear();
+            modeOptionsHost.Controls.Add(options, 0, 0);
+            modeOptionsHost.ResumeLayout(true);
+        }
+        var edited = HasModeEdits();
+        var invalid = ModeValidation();
+        modeNotice.Text = invalid ?? (edited ? "有未保存更改" : modeAvailable ? "已保存" : "模式尚未保存");
+        modeNotice.ForeColor = invalid != null ? ErrorInk : edited || !modeAvailable ? Accent : Muted;
+        saveModeButton.Enabled = invalid == null && (edited || !modeAvailable);
+        baselineMenuItem.Enabled = savedRunMode == NormalMode && mode == NormalMode;
+    }
+
+    private string ModeValidation()
+    {
+        var mode = SelectedRunMode();
+        if (mode == NormalMode && !platform.Checked && !fallback.Checked) return "请选择至少一种正常模式来源";
+        if (mode == PaidRankingMode && TopCount() == 0) return "请输入大于 0 的榜单名次数量";
+        if (mode == FeishuMode)
+        {
+            Uri link;
+            if (!Uri.TryCreate(feishuSource.Text.Trim(), UriKind.Absolute, out link) || link.Scheme != Uri.UriSchemeHttps ||
+                link.UserInfo.Length > 0 || !Regex.IsMatch(link.AbsolutePath, @"\A/(wiki|sheets)/[a-zA-Z0-9_-]+/?\z"))
+                return "请填写有效的飞书来源表链接";
+            var sheet = Regex.Match(link.Query, @"(?:\?|&)sheet(?:=([^&]*))?(?:&|$)");
+            if (sheet.Success && String.IsNullOrWhiteSpace(Uri.UnescapeDataString(sheet.Groups[1].Value.Replace("+", " "))))
+                return "飞书链接中的工作表参数为空";
+        }
+        return null;
+    }
+
+    private bool TrySaveMode()
+    {
+        var invalid = ModeValidation();
+        if (invalid != null)
+        {
+            MessageBox.Show(this, invalid, "点重自动化", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
+        var file = Path.Combine(root, "自动化模式.json");
+        var temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            var values = ReadObject(file) ?? new Dictionary<string, object>();
+            values["runMode"] = SelectedRunMode();
+            values["platformEnabled"] = platform.Checked;
+            values["fallbackEnabled"] = fallback.Checked;
+            values["feishuSourceUrl"] = feishuSource.Text.Trim();
+            values["paidTopCount"] = TopCount() > 0 ? TopCount() : savedPaidTopCount;
+            File.WriteAllText(temporary, json.Serialize(values), new UTF8Encoding(false));
+            if (File.Exists(file)) File.Replace(temporary, file, null);
+            else File.Move(temporary, file);
+        }
+        catch (IOException error)
+        {
+            ShowModeSaveError(error);
+            return false;
+        }
+        catch (UnauthorizedAccessException error)
+        {
+            ShowModeSaveError(error);
+            return false;
+        }
+        finally
+        {
+            try { File.Delete(temporary); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        RefreshMode();
+        return true;
+    }
+
+    private static void ShowModeSaveError(Exception error)
+    {
+        MessageBox.Show("保存出书模式失败。请检查程序目录是否可写。\r\n" + error.Message,
+            "点重自动化", MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
     private void OpenConfigurationCenter(object sender, EventArgs e)
     {
         const string urlFile = "\u7f51\u5740.txt";
         const string feishuFile = "\u98de\u4e66\u63a5\u53e3\u548c\u94fe\u63a5.txt";
-        const string wechatFile = "\u4f01\u4e1a\u5fae\u4fe1.txt";
-        const string wechatSwitchFile = "\u4f01\u4e1a\u5fae\u4fe1\u53d1\u9001\u5f00\u5173.txt";
         const string aiFile = "DeepSeek\u63a5\u53e3.txt";
         const string forbiddenFile = "\u8fdd\u7981\u8bcd.txt";
         const string resourceFile = "\u9009\u62e9\u8d44\u6e90id.txt";
@@ -308,15 +617,6 @@ internal sealed class MainForm : Form
             AddConfigRow(feishuPage, 2, "\u51fa\u4e66\u8868\u683c\u94fe\u63a5", feishuLinkBox);
             AddSecretToggle(feishuPage, 3, appSecretBox, "\u663e\u793a App Secret");
             tabs.TabPages.Add(NewTab("\u98de\u4e66", feishuPage));
-
-            var wechatBox = NewConfigBox(ReadUserConfig(wechatFile), true);
-            var wechatEnabled = new CheckBox { Text = "\u51fa\u4e66\u540e\u53d1\u9001\u5c0f\u8bf4\u539f\u6587\u5230\u4f01\u4e1a\u5fae\u4fe1", AutoSize = true, Checked = IsEnabledConfig(ReadUserConfig(wechatSwitchFile)) };
-            var wechatPage = NewConfigPage();
-            AddConfigRow(wechatPage, 0, "\u673a\u5668\u4eba Webhook", wechatBox);
-            AddSecretToggle(wechatPage, 1, wechatBox, "\u663e\u793a Webhook");
-            wechatEnabled.Margin = new Padding(150, 8, 8, 8);
-            wechatPage.Controls.Add(wechatEnabled, 1, 2);
-            tabs.TabPages.Add(NewTab("\u4f01\u4e1a\u5fae\u4fe1", wechatPage));
 
             var configuredEnabled = ReadConfigValue(aiText, "Enable");
             if (String.IsNullOrWhiteSpace(configuredEnabled)) configuredEnabled = ReadConfigValue(aiText, "Enabled");
@@ -358,8 +658,6 @@ internal sealed class MainForm : Form
                 WriteUserConfig(urlFile, urlBox.Text.Trim());
                 WriteUserConfig(resourceFile, resourceBox.Text.Trim());
                 WriteUserConfig(feishuFile, "App ID: " + appIdBox.Text.Trim() + "\r\nApp Secret: " + appSecretBox.Text.Trim() + "\r\n\u51fa\u4e66\u8868\u683c\u94fe\u63a5: " + feishuLinkBox.Text.Trim() + "\r\n");
-                WriteUserConfig(wechatFile, wechatBox.Text.Trim());
-                WriteUserConfig(wechatSwitchFile, wechatEnabled.Checked ? "on" : "off");
                 WriteUserConfig(aiFile, "Enable: " + (aiEnabled.Checked ? "yes" : "no") + "\r\nAPI Key: " + aiKeyBox.Text.Trim() + "\r\nModel: " + Convert.ToString(aiModelBox.SelectedItem ?? DefaultAliyunModel).Trim() + "\r\nEndpoint: " + aiEndpointBox.Text.Trim() + "\r\n");
                 WriteUserConfig(Path.Combine("\u515c\u5e95", "\u65b0\u5efa\u6587\u672c\u6587\u6863.txt"), fallbackLinksBox.Text.Trim());
                 WriteUserConfig(forbiddenFile, forbiddenBox.Text.Trim());
@@ -453,12 +751,10 @@ internal sealed class MainForm : Form
     private bool IsRunning()
     {
         var lockFile = Path.Combine(automation, "data", "watchdog-ps.lock");
-        if (!File.Exists(lockFile)) return false;
-        var match = Regex.Match(File.ReadAllText(lockFile), "\\\"pid\\\"\\s*:\\s*(\\d+)");
-        if (!match.Success) return false;
+        var processId = ReadCount(ReadObject(lockFile), "pid").GetValueOrDefault();
+        if (processId <= 0) return false;
         try
         {
-            var processId = int.Parse(match.Groups[1].Value);
             var expected = Path.Combine(automation, "scripts", "watchdog.ps1").Replace('/', '\\');
             using (var searcher = new ManagementObjectSearcher("SELECT CommandLine FROM Win32_Process WHERE ProcessId = " + processId))
             {
@@ -475,25 +771,149 @@ internal sealed class MainForm : Form
 
     private void RefreshUi()
     {
-        var modeFile = Path.Combine(root, "自动化模式.json");
-        var text = File.Exists(modeFile) ? File.ReadAllText(modeFile) : "";
-        platform.Checked = !text.Contains("\"platformEnabled\": false");
-        fallback.Checked = !text.Contains("\"fallbackEnabled\": false");
-        var running = IsRunning();
-        state.Text = running ? "运行中" : "未运行";
-        state.ForeColor = running ? Color.ForestGreen : Color.DimGray;
-        summary.Text = running ? "守护进程正在运行" : "可启动 7x24 守护";
-        statusBox.Text = "当前北京时间：" + BeijingNow() + Environment.NewLine + "当前状态：" + (running ? "正常运行" : "未运行") + Environment.NewLine + "运行模式：" + ReadModeText() + Environment.NewLine + Environment.NewLine + ReadStatus();
-        todayCountsBox.Text = ReadTodayCounts();
-        fallbackBox.Text = ReadFallbackSummary();
-        mainLog.Text = Tail(Path.Combine(automation, "logs", "run-" + DateTime.Now.ToString("yyyy-MM-dd") + ".log"));
-        watchdogLog.Text = Tail(Path.Combine(automation, "logs", "watchdog-" + DateTime.Now.ToString("yyyy-MM-dd") + ".log"));
-        fallbackLog.Text = Tail(Path.Combine(root, "兜底", "兜底日志.txt"));
+        if (!HasModeEdits()) RefreshMode();
+        var snapshot = ReadObject(Path.Combine(ModeStatusDirectory(), "status_snapshot.json"));
+        var today = ReadString(snapshot, "statsDate") == BeijingNow().Substring(0, 10);
+        if (savedRunMode != NormalMode && !today) snapshot = null;
+        var autoTaskInQueue = RefreshBrowserQueue();
+        RefreshHealth(IsRunning() || autoTaskInQueue, snapshot);
+        if (tabs.SelectedTab == batchResultsTab) RefreshBatchResults();
+
+        completedMetric.Text = FormatCount(today ? ReadCount(snapshot, "todayOutputCount") : null);
+        pendingMetric.Text = FormatCount(ReadCount(snapshot, "pendingCount"));
+        retryMetric.Text = FormatCount(ReadCount(snapshot, "retryQueueCount"));
+        var failures = ReadCount(snapshot, "terminalFailureCount");
+        failureMetric.Text = FormatCount(failures);
+        failureMetric.ForeColor = failures.GetValueOrDefault() > 0 ? ErrorInk : Ink;
+        if (tabs.SelectedTab == detailsTab) RefreshDetails();
+
+        var date = DateTime.Now.ToString("yyyy-MM-dd");
+        UpdateLog(mainLog, Tail(Path.Combine(automation, "logs", "run-" + date + ".log")));
+        UpdateLog(watchdogLog, Tail(Path.Combine(automation, "logs", "watchdog-" + date + ".log")));
+        UpdateLog(fallbackLog, Tail(Path.Combine(root, "兜底", "兜底日志.txt")));
+    }
+
+    private void RefreshHealth(bool watchdogRunning, Dictionary<string, object> snapshot)
+    {
+        var health = ReadString(snapshot, "runtimeHealth");
+        var reason = ReadString(snapshot, "lastGlobalError");
+        var abnormal = health == "浏览器不可用" || health == "本轮异常" || !String.IsNullOrWhiteSpace(reason);
+        var label = watchdogRunning ? "守护已启动" : "守护未启动";
+        var detail = watchdogRunning ? "等待运行回报。" : "可启动 7×24 守护，或手动运行一次。";
+        if (abnormal)
+        {
+            label += " · " + (health == "浏览器不可用" ? "上次回报：浏览器不可用" : "上次回报：运行异常");
+            var firstLine = reason.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            detail = firstLine.Length > 0 ? firstLine[0].Trim() : "请查看守护日志了解原因。";
+        }
+        else if (savedRunMode == FeishuMode && String.CompareOrdinal(BeijingNow().Substring(11, 5), "10:30") < 0)
+        {
+            detail = "飞书表格模式将在北京时间 10:30 后处理当天书籍。";
+        }
+        else if (watchdogRunning && health == "运行中")
+        {
+            label += " · 最近回报：正在处理";
+            detail = "当前选择：" + RunModeLabel(savedRunMode) + "。";
+        }
+        else if (watchdogRunning && health == "正常")
+        {
+            label += " · 最近一轮已完成";
+            detail = "守护已报告上一轮完成。";
+        }
+
+        healthPanel.BackColor = abnormal ? ErrorSurface : Color.FromArgb(229, 238, 251);
+        state.ForeColor = abnormal ? ErrorInk : Ink;
+        stateDetail.ForeColor = abnormal ? ErrorInk : Muted;
+        state.Text = label;
+        stateDetail.Text = detail;
+        statusTip.SetToolTip(stateDetail, detail);
+    }
+
+    private void RefreshDetails()
+    {
+        var mode = RunModeLabel(savedRunMode);
+        if (savedRunMode == NormalMode)
+            mode += "（" + (savedPlatform && savedFallback ? "平台＋兜底" : savedPlatform ? "仅平台" : savedFallback ? "仅兜底" : "未选择") + "）";
+        var text = "当前北京时间：" + BeijingNow() + Environment.NewLine
+            + "已保存的运行模式：" + (modeAvailable ? mode : "暂无") + Environment.NewLine + Environment.NewLine
+            + ReadStatus();
+        if (savedRunMode == NormalMode)
+            text += Environment.NewLine + Environment.NewLine + ReadFallbackSummary() + Environment.NewLine + ReadFallbackTodayCounts();
+        UpdateLog(statusBox, text);
+    }
+
+    private string ModeStatusDirectory()
+    {
+        var data = Path.Combine(automation, "data");
+        return savedRunMode == NormalMode ? data : Path.Combine(data, "modes", savedRunMode);
+    }
+
+    private Dictionary<string, object> ReadObject(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(stream, Encoding.UTF8))
+            {
+                return json.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
+            }
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    private static string ReadString(Dictionary<string, object> data, string key)
+    {
+        object value;
+        return data != null && data.TryGetValue(key, out value) ? value as string ?? "" : "";
+    }
+
+    private static int? ReadCount(Dictionary<string, object> data, string key)
+    {
+        object value;
+        int count;
+        return data != null && data.TryGetValue(key, out value) && int.TryParse(Convert.ToString(value), out count) && count >= 0
+            ? (int?)count : null;
+    }
+
+    private static string FormatCount(int? count)
+    {
+        return count.HasValue ? count.Value.ToString() : "—";
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+    private static void UpdateLog(TextBox box, string text)
+    {
+        if (box.Text == text) return;
+        if (!box.IsHandleCreated)
+        {
+            box.Text = text;
+            return;
+        }
+
+        const int firstVisibleLine = 0x00CE;
+        const int lineScroll = 0x00B6;
+        var first = SendMessage(box.Handle, firstVisibleLine, IntPtr.Zero, IntPtr.Zero).ToInt32();
+        var start = box.SelectionStart;
+        var length = box.SelectionLength;
+        box.Text = text;
+        start = Math.Min(start, text.Length);
+        box.Select(start, Math.Min(length, text.Length - start));
+        var current = SendMessage(box.Handle, firstVisibleLine, IntPtr.Zero, IntPtr.Zero).ToInt32();
+        SendMessage(box.Handle, lineScroll, IntPtr.Zero, new IntPtr(first - current));
     }
 
     private string ReadStatus()
     {
-        var file = Path.Combine(root, "状态面板.txt");
+        var file = savedRunMode == NormalMode ? Path.Combine(root, "状态面板.txt") : Path.Combine(ModeStatusDirectory(), "status_panel.txt");
+        if (savedRunMode != NormalMode &&
+            ReadString(ReadObject(Path.Combine(ModeStatusDirectory(), "status_snapshot.json")), "statsDate") != BeijingNow().Substring(0, 10))
+            return "本模式今天暂无运行记录。";
         if (!File.Exists(file)) return "状态面板：暂无数据";
         try
         {
@@ -503,33 +923,12 @@ internal sealed class MainForm : Form
         catch (Exception error) { return "状态面板读取失败：" + error.Message; }
     }
 
-    private string ReadTodayCounts()
-    {
-        var file = Path.Combine(automation, "data", "status_snapshot.json");
-        const string empty = "\u4eca\u65e5\u53d1\u73b0\u603b\u4e66\u7c4d\uff1a0\r\n\u5f85\u5904\u7406\u4e66\u7c4d\uff1a0\r\n\u4eca\u65e5\u5df2\u5904\u7406\u4e66\u7c4d\uff1a0\r\n\u91cd\u8bd5\u961f\u5217\uff1a0\r\n\u5f7b\u5e95\u5931\u8d25\u961f\u5217\uff1a0";
-        if (!File.Exists(file)) return empty;
-        try
-        {
-            var json = File.ReadAllText(file, Encoding.UTF8);
-            var todayBooks = ReadJsonInt(json, "todayBooks");
-            var todayOutputCount = ReadJsonInt(json, "todayOutputCount");
-            var pendingCount = ReadJsonInt(json, "pendingCount");
-            var retryQueueCount = ReadJsonInt(json, "retryQueueCount");
-            var terminalFailureCount = ReadJsonInt(json, "terminalFailureCount");
-            return "\u4eca\u65e5\u53d1\u73b0\u603b\u4e66\u7c4d\uff1a" + todayBooks + Environment.NewLine
-                + "\u5f85\u5904\u7406\u4e66\u7c4d\uff1a" + pendingCount + Environment.NewLine
-                + "\u4eca\u65e5\u5df2\u5904\u7406\u4e66\u7c4d\uff1a" + todayOutputCount + Environment.NewLine
-                + "\u91cd\u8bd5\u961f\u5217\uff1a" + retryQueueCount + Environment.NewLine
-                + "\u5f7b\u5e95\u5931\u8d25\u961f\u5217\uff1a" + terminalFailureCount + Environment.NewLine + Environment.NewLine
-                + ReadFallbackTodayCounts();
-        }
-        catch { return empty; }
-    }
-
     private void ShowTerminalFailureDetails(object sender, EventArgs e)
     {
-        var file = Path.Combine(automation, "data", "terminal_failure_details.tsv");
-        if (!File.Exists(file))
+        var file = Path.Combine(ModeStatusDirectory(), "terminal_failure_details.tsv");
+        var datedSnapshot = savedRunMode == NormalMode ||
+            ReadString(ReadObject(Path.Combine(ModeStatusDirectory(), "status_snapshot.json")), "statsDate") == BeijingNow().Substring(0, 10);
+        if (!File.Exists(file) || !datedSnapshot)
         {
             MessageBox.Show(this, "\u6682\u65e0\u5f7b\u5e95\u5931\u8d25\u8be6\u60c5\u3002", "\u5f7b\u5e95\u5931\u8d25\u961f\u5217", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
@@ -575,12 +974,6 @@ internal sealed class MainForm : Form
         if (!DateTimeOffset.TryParse(value, out parsed)) return value ?? "";
         try { return TimeZoneInfo.ConvertTime(parsed, TimeZoneInfo.FindSystemTimeZoneById("China Standard Time")).ToString("yyyy-MM-dd HH:mm:ss"); }
         catch { return parsed.ToString("yyyy-MM-dd HH:mm:ss"); }
-    }
-
-    private static int ReadJsonInt(string json, string property)
-    {
-        var match = Regex.Match(json ?? "", "\\\"" + Regex.Escape(property) + "\\\"\\s*:\\s*(\\d+)");
-        return match.Success ? int.Parse(match.Groups[1].Value) : 0;
     }
 
     private string ReadFallbackTodayCounts()
@@ -666,14 +1059,6 @@ internal sealed class MainForm : Form
     {
         try { return TimeZoneInfo.ConvertTimeBySystemTimeZoneId(DateTime.UtcNow, "China Standard Time").ToString("yyyy-MM-dd HH:mm:ss"); }
         catch { return DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"); }
-    }
-
-    private string ReadModeText()
-    {
-        if (platform.Checked && fallback.Checked) return "平台+兜底";
-        if (platform.Checked) return "仅平台";
-        if (fallback.Checked) return "仅兜底";
-        return "未选择";
     }
 
     private string ReadFallbackSummary()

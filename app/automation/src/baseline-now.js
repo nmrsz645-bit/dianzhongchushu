@@ -1,4 +1,5 @@
 const { openContext } = require("./browser");
+const { withBrowserTask } = require("./browser-task-queue");
 const { log } = require("./logger");
 const { SCAN_INTERVAL_MS, SCAN_PAGES } = require("./settings");
 const { formatChinaTime, writeStatusPanel } = require("./status-utils");
@@ -41,7 +42,7 @@ async function baselineNow() {
 }
 
 if (require.main === module) {
-  baselineNow().catch((error) => {
+  withBrowserTask("baseline", baselineNow).catch((error) => {
     log(`一键基准失败：${error.stack || error.message}`);
     process.exitCode = 1;
   });

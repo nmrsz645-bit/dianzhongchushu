@@ -87,14 +87,12 @@ function Check-Chrome {
 
 function Check-ConfigFiles {
   $urlFile = "$(U @(0x7F51,0x5740)).txt"
-  $wechatFile = "$(U @(0x4F01,0x4E1A,0x5FAE,0x4FE1)).txt"
   $feishuFile = "$(U @(0x98DE,0x4E66,0x63A5,0x53E3,0x548C,0x94FE,0x63A5)).txt"
   $resourceFile = "$(U @(0x9009,0x62E9,0x8D44,0x6E90))id.txt"
   $forbiddenFile = "$(U @(0x8FDD,0x7981,0x8BCD)).txt"
 
   $checks = @(
     @{ Name = $urlFile; Pattern = '^https?://'; Message = "must be a URL starting with http:// or https://" },
-    @{ Name = $wechatFile; Pattern = 'qyapi\.weixin\.qq\.com.+key='; Message = "must be a WeCom webhook URL containing key=" },
     @{ Name = $feishuFile; Pattern = '(?s)(?=.*App ID\s*[\x3A\uFF1A]\s*\S+)(?=.*App Secret\s*[\x3A\uFF1A]\s*\S+)(?=.*https?://\S+).+'; Message = "must contain App ID, App Secret, and a Feishu URL" },
     @{ Name = $resourceFile; Pattern = '^\d+$'; Message = "must be numeric resource id" }
   )
@@ -121,10 +119,10 @@ function Check-CoreScripts {
     $scripts = @(
       "src\state.js",
       "src\logger.js",
-      "src\notification-utils.js",
       "src\settings.js",
       "src\status-utils.js",
       "src\browser.js",
+      "src\browser-task-queue.js",
       "src\pending-feishu.js",
       "src\safe-append.js",
       "src\scan-once.js",
@@ -132,7 +130,11 @@ function Check-CoreScripts {
       "src\watch-40min.js",
       "src\platform-browser.js",
       "src\run-book.js",
-      "src\run-books.js"
+      "src\run-books.js",
+      "src\mode-settings.js",
+      "src\mode-runner.js",
+      "src\feishu-source.js",
+      "src\paid-ranking.js"
     )
     foreach ($script in $scripts) {
       & $NodePath -c $script
@@ -140,16 +142,11 @@ function Check-CoreScripts {
     }
     Ok "Core script syntax"
 
-    $fallbackTest = "..\" + (U @(0x515C, 0x5E95)) + "\test-fallback-utils.js"
-    $tests = @(
-      "test\text-utils.test.js", "test\ai-tags.test.js", "test\feishu-utils.test.js", "test\platform-utils.test.js",
-      "test\state.test.js", "test\logger.test.js", "test\settings.test.js", "test\status-utils.test.js",
-      "test\wechat-send-setting.test.js", "test\fallback-failure.test.js", "test\mode-settings.test.js",
-      "test\process-lock.test.js", "test\watch-lock.test.js", "test\browser-errors.test.js",
-      "test\safe-append.test.js", "test\pending-feishu.test.js", "test\scan-failure-classification.test.js",
-      $fallbackTest, "test\run-book-order.test.js"
-    )
-    foreach ($test in $tests) {
+    $suite = (Get-Content -LiteralPath "package.json" -Raw -Encoding UTF8 | ConvertFrom-Json).scripts.test
+    if (-not $suite) { throw "The automated test suite is missing." }
+    foreach ($command in ($suite -split '\s+&&\s+')) {
+      if ($command -notmatch '^node\s+([^\s]+\.js)$') { throw "Invalid automated test entry: $command" }
+      $test = $Matches[1]
       & $NodePath $test
       if ($LASTEXITCODE -ne 0) { throw "Automated tests failed: $test" }
     }

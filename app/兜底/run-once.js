@@ -2,10 +2,10 @@ const fs = require("fs");
 const path = require("path");
 const { buildCompletedBookIndex, readValues, requestJson, resolveFeishu, resolveSpreadsheetToken } = require("../automation/src/feishu-utils");
 const { log } = require("../automation/src/logger");
-const { notifyOrQueueWechat } = require("../automation/src/notification-utils");
 const { processBook } = require("../automation/src/run-book");
 const { rootDir, ensureDir } = require("../automation/src/paths");
 const { isBrowserSessionError, openContext } = require("../automation/src/browser");
+const { withBrowserTask } = require("../automation/src/browser-task-queue");
 const { isPendingOutputError } = require("../automation/src/run-book");
 const { appendFileWithRetry } = require("../automation/src/safe-append");
 const { findPromotionBookById } = require("../automation/src/platform-browser");
@@ -175,13 +175,17 @@ async function runFallbackOnce() {
           state.terminalFailures = state.terminalFailures || [];
           state.terminalFailures.push({ bookId: book.id, bookName: book.name, source: book.source, discoveredAt: failureItem.discoveredAt, reason: failureItem.reason, failCount: failureItem.failCount, failedAt: new Date().toISOString() });
           state.books[book.id] = { ...failureItem, status: "terminal", terminalFailedAt: new Date().toISOString() };
-          await notifyOrQueueWechat(`兜底彻底失败书籍id${book.id}失败原因${failureItem.reason}`).catch(() => {});
+          fallbackLog(`兜底彻底失败书籍id${book.id}失败原因${failureItem.reason}`);
         }
         writeJson(STATE_FILE, state);
         continue;
       }
       fallbackLog(`开始兜底出书：${book.id} ${book.name}`);
-      await processBook(book.id, browserContext);
+      const result = await processBook(book.id, browserContext);
+      if (result?.lockedSkipped) {
+        fallbackLog("书籍已由其他任务处理，本轮不修改兜底状态：" + book.id);
+        continue;
+      }
       processed += 1;
       outputIndex.ids.add(book.id);
       outputIndex.names.add(book.name);
@@ -205,7 +209,7 @@ async function runFallbackOnce() {
         state.terminalFailures = state.terminalFailures || [];
         state.terminalFailures.push({ bookId: book.id, bookName: book.name, source: book.source, discoveredAt: failureItem.discoveredAt, reason, failCount: failureItem.failCount, failedAt: new Date().toISOString() });
         state.books[book.id] = { ...failureItem, status: "terminal", terminalFailedAt: new Date().toISOString() };
-        await notifyOrQueueWechat(`兜底彻底失败书籍id${book.id}失败原因${reason}`).catch(() => {});
+        fallbackLog(`兜底彻底失败书籍id${book.id}失败原因${reason}`);
       }
     } finally {
       if (browserContext) await browserContext.context.close().catch(() => {});
@@ -219,9 +223,8 @@ async function runFallbackOnce() {
 }
 
 if (require.main === module) {
-  runFallbackOnce().catch(async (error) => {
+  withBrowserTask("fallback", runFallbackOnce).catch((error) => {
     fallbackLog(`兜底运行失败：${error.stack || error.message}`);
-    await notifyOrQueueWechat(`点重兜底全局错误：${String(error?.message || error || "")}`).catch(() => {});
     process.exitCode = 1;
   });
 }

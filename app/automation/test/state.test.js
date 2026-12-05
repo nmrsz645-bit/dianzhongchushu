@@ -1,7 +1,6 @@
 const assert = require("assert");
 const {
   buildFailedQueueState,
-  buildNotificationQueueState,
   buildSeenBookState,
   dueFailedBooks,
   expireStaleFailedBooks,
@@ -10,7 +9,6 @@ const {
   migrateStaleFailedQueueEntries,
   pruneSeenEntries,
   removePendingBook,
-  removeNotification,
 } = require("../src/state");
 
 function testPruneSeenEntriesKeepsOnlySevenDays() {
@@ -141,20 +139,10 @@ function testStaleActiveFailuresMigrateToTerminalOnce() {
   assert.deepStrictEqual(repeated.state, migrated.state);
 }
 
-function testNotificationQueueAddsAndRemovesMessages() {
-  const now = new Date("2026-07-08T00:00:00.000Z");
-  const queued = buildNotificationQueueState({}, "点重后台登录失效，请重新登录", now);
-  assert.strictEqual(queued.items.length, 1);
-  assert.strictEqual(queued.items[0].content, "点重后台登录失效，请重新登录");
-  assert.strictEqual(queued.items[0].createdAt, "2026-07-08T00:00:00.000Z");
-  assert.deepStrictEqual(removeNotification(queued, queued.items[0].id), { items: [] });
-}
-
 testPruneSeenEntriesKeepsOnlySevenDays();
 testBuildSeenBookStatePreservesExistingSeenAtAndAddsNewIds();
 testFailedQueueRetriesHourlyThenTerminalFailsOn24thFailure();
 testFailedQueueContinuesAcrossMidnightUntilRetryLimit();
 testPendingQueueMergesAndSurvivesAttemptUntilExplicitRemoval();
 testStaleActiveFailuresMigrateToTerminalOnce();
-testNotificationQueueAddsAndRemovesMessages();
 console.log("state tests passed");

@@ -1,6 +1,7 @@
 const fs = require("fs");
 const { chromium } = require("playwright-core");
 const { chromeProfileDir, ensureDir, readTextFile } = require("./paths");
+const { registerBrowserContext } = require("./browser-task-queue");
 
 function findChromeExecutable() {
   const candidates = [
@@ -49,17 +50,27 @@ async function openContext() {
   ensureDir(chromeProfileDir);
   let lastError;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
+    let context;
     try {
-      const context = await chromium.launchPersistentContext(chromeProfileDir, {
+      const origin = platformOrigin();
+      context = await chromium.launchPersistentContext(chromeProfileDir, {
         executablePath: findChromeExecutable(),
         headless: false,
         viewport: null,
         args: ["--start-maximized", "--no-first-run"],
       });
+      registerBrowserContext(context);
       const page = context.pages()[0] || await context.newPage();
-      return { context, page, origin: platformOrigin() };
+      return { context, page, origin };
     } catch (error) {
       lastError = error;
+      if (context) {
+        try {
+          await context.close();
+        } catch (closeError) {
+          throw new BrowserSessionError("Chrome 初始化失败，且未能关闭本次启动的浏览器：" + closeError.message, error);
+        }
+      }
       if (attempt < 3) await delay(1000 * attempt);
     }
   }

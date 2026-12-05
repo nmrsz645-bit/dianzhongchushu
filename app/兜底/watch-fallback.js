@@ -1,4 +1,5 @@
 const { log } = require("../automation/src/logger");
+const { withBrowserTask } = require("../automation/src/browser-task-queue");
 const { runFallbackOnce } = require("./run-once");
 
 const FALLBACK_INTERVAL_MS = 5 * 60 * 60 * 1000;
@@ -12,7 +13,7 @@ async function run() {
   }
   running = true;
   try {
-    await runFallbackOnce();
+    await withBrowserTask("fallback", runFallbackOnce);
   } finally {
     running = false;
   }

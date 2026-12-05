@@ -3,6 +3,7 @@ $ErrorActionPreference = "Stop"
 $AppRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $Compiler = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $Source = Join-Path $PSScriptRoot "PointChongDesktop.cs"
+$TaskSource = Join-Path $PSScriptRoot "PointChongTasks.cs"
 $Output = Join-Path $AppRoot "DianzhongDesktop.exe"
 $NodeVersion = "24.19.0"
 $NodeUri = "https://nodejs.org/dist/v$NodeVersion/win-x64/node.exe"
@@ -55,6 +56,6 @@ function Install-BundledNodeRuntime {
 
 Install-BundledNodeRuntime
 
-& $Compiler /nologo /target:winexe /platform:x64 /optimize+ /out:$Output /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll $Source
+& $Compiler /nologo /target:winexe /platform:x64 /optimize+ /out:$Output /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll /r:System.Web.Extensions.dll $Source $TaskSource
 if ($LASTEXITCODE -ne 0) { throw "Desktop build failed" }
 Write-Host "Built: $Output (includes Node.js $NodeVersion runtime)"

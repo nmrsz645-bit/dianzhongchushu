@@ -230,69 +230,24 @@ function removeFailedBook(state, bookId) {
   return next;
 }
 
-function normalizeNotificationState(state) {
-  return { items: state?.items || [] };
-}
-
-function buildNotificationQueueState(state, content, now = new Date()) {
-  const next = normalizeNotificationState(state);
-  return {
-    items: [
-      ...next.items,
-      {
-        id: `${now.getTime()}-${next.items.length + 1}`,
-        content: String(content || ""),
-        createdAt: now.toISOString(),
-        lastError: "",
-      },
-    ],
-  };
-}
-
-function removeNotification(state, id) {
-  return { items: normalizeNotificationState(state).items.filter((item) => item.id !== id) };
-}
-
-function markNotificationError(state, id, error) {
-  return {
-    items: normalizeNotificationState(state).items.map((item) => {
-      if (item.id !== id) return item;
-      return { ...item, lastError: String(error?.message || error || ""), lastTriedAt: new Date().toISOString() };
-    }),
-  };
-}
-
-function readNotificationQueue() {
-  return normalizeNotificationState(readJson("notification_queue.json", { items: [] }));
-}
-
-function writeNotificationQueue(state) {
-  writeJson("notification_queue.json", normalizeNotificationState(state));
-}
-
 module.exports = {
   appendScanHistory,
   buildFailedQueueState,
-  buildNotificationQueueState,
   buildSeenBookState,
   dueFailedBooks,
   expireStaleFailedBooks,
   markPendingBookAttempted,
   mergePendingBooks,
-  markNotificationError,
   pruneSeenEntries,
   migrateStaleFailedQueueEntries,
   readJson,
   readFailedQueue,
-  readNotificationQueue,
   readPendingQueue,
   readSeenBookIds,
   removeFailedBook,
-  removeNotification,
   removePendingBook,
   writeFailedQueue,
   writeJson,
-  writeNotificationQueue,
   writePendingQueue,
   writeSeenBookIds,
 };

@@ -25,8 +25,9 @@ function Read-Mode {
     }
     $mode = Get-Content -LiteralPath $ModeFile -Raw -Encoding UTF8 | ConvertFrom-Json
     return [ordered]@{
-      platformEnabled = [bool]$mode.platformEnabled
-      fallbackEnabled = [bool]$mode.fallbackEnabled
+      platformEnabled = ($mode.platformEnabled -ne $false)
+      fallbackEnabled = ($mode.fallbackEnabled -ne $false)
+      runMode = [string]$mode.runMode
     }
   } catch {
     return [ordered]@{ platformEnabled = $true; fallbackEnabled = $true }
@@ -34,19 +35,40 @@ function Read-Mode {
 }
 
 function Save-Mode($PlatformEnabled, $FallbackEnabled) {
+  $stored = [ordered]@{}
+  try {
+    if (Test-Path -LiteralPath $ModeFile) {
+      $current = Get-Content -LiteralPath $ModeFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+      foreach ($property in $current.PSObject.Properties) { $stored[$property.Name] = $property.Value }
+    }
+  } catch {
+    [System.Windows.Forms.MessageBox]::Show("无法读取运行模式，请在桌面程序中检查设置。", "提示", "OK", "Warning") | Out-Null
+    return $false
+  }
+  if ($stored.runMode -in @("feishu", "paid-ranking")) { return $true }
   if (-not $PlatformEnabled -and -not $FallbackEnabled) {
     [System.Windows.Forms.MessageBox]::Show("至少选择一个出书模式。", "提示", "OK", "Warning") | Out-Null
     return $false
   }
-  Ensure-Dir (Split-Path -Parent $ModeFile)
-  [ordered]@{
-    platformEnabled = [bool]$PlatformEnabled
-    fallbackEnabled = [bool]$FallbackEnabled
-  } | ConvertTo-Json | Set-Content -LiteralPath $ModeFile -Encoding UTF8
+  $stored.platformEnabled = [bool]$PlatformEnabled
+  $stored.fallbackEnabled = [bool]$FallbackEnabled
+  $temporary = "$ModeFile.$([Guid]::NewGuid().ToString('N')).tmp"
+  try {
+    [System.IO.File]::WriteAllText($temporary, ($stored | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+    if ([System.IO.File]::Exists($ModeFile)) { [System.IO.File]::Replace($temporary, $ModeFile, [NullString]::Value) }
+    else { [System.IO.File]::Move($temporary, $ModeFile) }
+  } catch {
+    [System.Windows.Forms.MessageBox]::Show("无法保存运行模式。", "提示", "OK", "Warning") | Out-Null
+    return $false
+  } finally {
+    if ([System.IO.File]::Exists($temporary)) { Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue }
+  }
   return $true
 }
 
 function Mode-Text($Mode) {
+  if ($Mode.runMode -eq "feishu") { return "飞书表格模式" }
+  if ($Mode.runMode -eq "paid-ranking") { return "付费榜单模式" }
   if ($Mode.platformEnabled -and $Mode.fallbackEnabled) { return "平台+兜底" }
   if ($Mode.platformEnabled) { return "仅平台" }
   if ($Mode.fallbackEnabled) { return "仅兜底" }
@@ -160,7 +182,10 @@ $buttons = @(
   @{ Text = "运行一次"; X = 195; Action = { Start-Bat "运行一次.bat" } },
   @{ Text = "一键自检"; X = 285; Action = { Start-Bat "一键自检.bat" } },
   @{ Text = "登录页面"; X = 375; Action = { Start-Bat "打开登录页面.bat" } },
-  @{ Text = "一键基准"; X = 465; Action = { Start-Bat "一键基准.bat" } }
+  @{ Text = "一键基准"; X = 465; Action = {
+    if ((Read-Mode).runMode -notin @("feishu", "paid-ranking")) { Start-Bat "一键基准.bat" }
+    else { [System.Windows.Forms.MessageBox]::Show("一键基准仅用于正常模式。", "提示", "OK", "Information") | Out-Null }
+  } }
 )
 
 foreach ($item in $buttons) {
@@ -253,13 +278,11 @@ $form.Controls.Add($configGroup)
 $configs = @(
   @{ Text = "网址"; File = "网址.txt"; X = 15 },
   @{ Text = "飞书"; File = "飞书接口和链接.txt"; X = 85 },
-  @{ Text = "企业微信"; File = "企业微信.txt"; X = 155 },
-  @{ Text = "微信开关"; File = "企业微信发送开关.txt"; X = 245 },
-  @{ Text = "DeepSeek"; File = "DeepSeek接口.txt"; X = 335 },
-  @{ Text = "违禁词"; File = "违禁词.txt"; X = 425 },
-  @{ Text = "资源ID"; File = "选择资源id.txt"; X = 505 },
-  @{ Text = "兜底链接"; File = "兜底\新建文本文档.txt"; X = 585 },
-  @{ Text = "说明"; File = "使用说明-点重自动化.txt"; X = 675 }
+  @{ Text = "DeepSeek"; File = "DeepSeek接口.txt"; X = 155 },
+  @{ Text = "违禁词"; File = "违禁词.txt"; X = 245 },
+  @{ Text = "资源ID"; File = "选择资源id.txt"; X = 325 },
+  @{ Text = "兜底链接"; File = "兜底\新建文本文档.txt"; X = 405 },
+  @{ Text = "说明"; File = "使用说明-点重自动化.txt"; X = 495 }
 )
 
 foreach ($cfg in $configs) {
@@ -274,12 +297,18 @@ foreach ($cfg in $configs) {
 
 function Refresh-Ui {
   $mode = Read-Mode
+  $normalMode = $mode.runMode -notin @("feishu", "paid-ranking")
+  $platformCheck.Enabled = $normalMode
+  $fallbackCheck.Enabled = $normalMode
+  $saveModeButton.Enabled = $normalMode
   $platformCheck.Checked = $mode.platformEnabled
   $fallbackCheck.Checked = $mode.fallbackEnabled
   $runningText = if (Is-Running) { "运行中" } else { "未运行" }
   $modeLabel.Text = "当前：" + (Mode-Text $mode)
-  $statusText = if (Test-Path -LiteralPath $StatusFile) { Get-Content -LiteralPath $StatusFile -Raw -Encoding UTF8 } else { "状态面板：暂无" }
-  $statusBox.Text = "当前北京时间：$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))`r`n当前状态：$runningText`r`n运行模式：$(Mode-Text $mode)`r`n`r`n$statusText"
+  $activeStatus = if ($normalMode) { $StatusFile } else { Join-Path $AutomationDir "data\modes\$($mode.runMode)\status_panel.txt" }
+  $statusText = if (Test-Path -LiteralPath $activeStatus) { Get-Content -LiteralPath $activeStatus -Raw -Encoding UTF8 } else { "状态面板：暂无" }
+  $beijing = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, "China Standard Time").ToString('yyyy-MM-dd HH:mm:ss')
+  $statusBox.Text = "当前北京时间：$beijing`r`n当前状态：$runningText`r`n运行模式：$(Mode-Text $mode)`r`n`r`n$statusText"
   $fallbackBox.Text = (Fallback-Summary) + "`r`n`r`n" + (Tail-File $FallbackLogFile 40)
   $mainLogBox.Text = Tail-File (Today-Log "run") 120
   $watchdogLogBox.Text = Tail-File (Today-Log "watchdog") 120

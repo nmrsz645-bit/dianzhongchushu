@@ -1,6 +1,8 @@
 const { isBrowserSessionError, openContext } = require("./browser");
+const { withBrowserTask } = require("./browser-task-queue");
+const { readModeSettingsFromFile } = require("./mode-settings");
+const { runDedicatedMode, stillUsesDedicatedMode } = require("./mode-runner");
 const { log } = require("./logger");
-const { flushWechatNotifications, notifyOrQueueWechat } = require("./notification-utils");
 const { isPendingOutputError, processBook, retryPendingOutputs } = require("./run-book");
 const { MAX_FAILED_RETRIES_PER_SCAN, SCAN_INTERVAL_MS, SCAN_PAGES } = require("./settings");
 const { listPendingFeishu } = require("./pending-feishu");
@@ -28,10 +30,10 @@ function failureReason(error) {
   return String(error?.message || error || "").slice(0, 1000);
 }
 
-async function notifyTerminalFailures(queueState, previousCount) {
+function logTerminalFailures(queueState, previousCount) {
   const terminal = queueState.terminalFailures.slice(previousCount);
   for (const item of terminal) {
-    await notifyOrQueueWechat(`彻底失败书籍id${item.bookId}失败原因${item.reason}`);
+    log(`彻底失败书籍id${item.bookId}失败原因${item.reason}`);
   }
 }
 
@@ -62,18 +64,19 @@ async function processWithFailureQueue(bookOrId, browserContext, queueState) {
     }
     const nextQueue = buildFailedQueueState(queueState, bookId, failureReason(error), new Date(), typeof bookOrId === "object" ? bookOrId : {});
     writeFailedQueue(nextQueue);
-    await notifyTerminalFailures(nextQueue, beforeTerminalCount);
+    logTerminalFailures(nextQueue, beforeTerminalCount);
     log(`书籍处理失败，已记录失败队列：${bookId}，原因：${failureReason(error)}`);
     return false;
   }
 }
 
-async function retryDueFailures(browserContext, queueState, now = new Date()) {
+async function retryDueFailures(browserContext, queueState, now = new Date(), shouldContinue = () => true) {
   queueState = expireStaleFailedBooks(queueState);
 
   const dueItems = dueFailedBooks(queueState, now).slice(0, MAX_FAILED_RETRIES_PER_SCAN);
   if (dueItems.length) log(`本轮重试失败队列 ${dueItems.length}/${dueFailedBooks(queueState, now).length} 本`);
   for (const item of dueItems) {
+    if (!shouldContinue()) break;
     log(`重试失败队列书籍：${item.bookId}，当前失败次数：${item.failCount}`);
     await processWithFailureQueue(item, browserContext, queueState);
     queueState = readFailedQueue();
@@ -120,9 +123,10 @@ function reconcilePendingQueue(todayRows, now = new Date()) {
   return next;
 }
 
-async function processPendingQueue() {
+async function processPendingQueue(shouldContinue = () => true) {
   let queue = readPendingQueue();
   for (const book of [...queue.books]) {
+    if (!shouldContinue()) break;
     queue = markPendingBookAttempted(readPendingQueue(), book.id);
     writePendingQueue(queue);
     const succeeded = await processWithFailureQueue(book, null, readFailedQueue());
@@ -154,7 +158,8 @@ function updateScanStatus(scannedCount, lastScanTodayBookCount, todayBookCount, 
   });
 }
 
-async function scanOnce() {
+async function scanOnce({ shouldContinue = () => true } = {}) {
+  if (!shouldContinue()) return;
   let failedQueue = readFailedQueue();
   const seen = readSeenBookIds();
   const nextSeen = new Set(seen);
@@ -162,15 +167,17 @@ async function scanOnce() {
   const todayRows = [];
   const newToday = [];
   const today = todayChinaDate();
-  await flushWechatNotifications();
-  await retryPendingOutputs();
+  await retryPendingOutputs({ shouldContinue });
+  if (!shouldContinue()) return;
   reconcilePendingQueue([]);
-  await processPendingQueue();
+  await processPendingQueue(shouldContinue);
+  if (!shouldContinue()) return;
 
   const { context, page, origin } = await openContext();
   try {
     await openPromotionList(page, origin);
     for (let pageNo = 1; pageNo <= SCAN_PAGES; pageNo += 1) {
+      if (!shouldContinue()) return;
       log(`扫描推广小说第 ${pageNo}/${SCAN_PAGES} 页`);
       const rows = await readCurrentPromotionRows(page);
       for (const row of rows) {
@@ -188,6 +195,7 @@ async function scanOnce() {
         }
       }
     }
+    if (!shouldContinue()) return;
     writeSeenBookIds(nextSeen);
     appendScanHistory({ at: new Date().toISOString(), pages: SCAN_PAGES, scanned: scanned.length, today: todayRows.length, newToday: newToday.length, ids: newToday.map((book) => book.id) });
     const todayDetectedCount = recordTodayDetectedBooks(todayRows.map((row) => ({
@@ -204,16 +212,21 @@ async function scanOnce() {
     await context.close().catch(() => {});
   }
 
-  await processPendingQueue();
-  failedQueue = await retryDueFailures(null, readFailedQueue());
+  await processPendingQueue(shouldContinue);
+  if (!shouldContinue()) return;
+  failedQueue = await retryDueFailures(null, readFailedQueue(), new Date(), shouldContinue);
+  if (!shouldContinue()) return;
   writeStatusPanel({ failedQueueCount: Object.keys(failedQueue.queue || {}).length });
   return { scanned: scanned.length, newToday };
 }
 
 if (require.main === module) {
-  scanOnce().catch(async (error) => {
+  withBrowserTask("manual-scan", () => {
+    const mode = readModeSettingsFromFile();
+    if (mode.runMode === "normal") return scanOnce({ shouldContinue: () => readModeSettingsFromFile().runMode === "normal" });
+    return runDedicatedMode(mode, { stillSelected: () => stillUsesDedicatedMode(mode) });
+  }).catch((error) => {
     log(`运行失败：${error.stack || error.message}`);
-    await notifyOrQueueWechat(`点重自动化全局错误：${failureReason(error)}`).catch((notifyError) => log(`企业微信通知入队失败：${notifyError.message}`));
     process.exitCode = 1;
   });
 }

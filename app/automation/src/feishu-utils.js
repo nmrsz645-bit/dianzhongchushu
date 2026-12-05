@@ -22,7 +22,13 @@ function requestJson(method, url, token, bodyObject) {
       let data = "";
       res.setEncoding("utf8");
       res.on("data", (chunk) => (data += chunk));
-      res.on("end", () => resolve(JSON.parse(data)));
+      res.on("end", () => {
+        try {
+          resolve(JSON.parse(data));
+        } catch {
+          reject(new Error("飞书接口返回了无效的 JSON 响应"));
+        }
+      });
     });
     req.on("error", reject);
     if (body) req.write(body);
