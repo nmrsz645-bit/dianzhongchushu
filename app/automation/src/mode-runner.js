@@ -2,7 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const { openContext, isBrowserSessionError } = require("./browser");
 const { log } = require("./logger");
-const { modeText, readModeSettingsFromFile } = require("./run-mode");
+const { modeText, normalizeFeishuColumns, readModeSettingsFromFile } = require("./run-mode");
 const { listPendingFeishu } = require("./pending-feishu");
 const { dataDir, ensureDir } = require("./paths");
 const { isPendingOutputError, processBook } = require("./run-book");
@@ -33,10 +33,14 @@ function dedicatedModeDirectory(runMode, root = dataDir) {
   return path.join(root, "modes", runMode);
 }
 
-function stillUsesDedicatedMode(settings) {
-  const current = readModeSettingsFromFile();
+function stillUsesDedicatedMode(settings, modeFile) {
+  const current = readModeSettingsFromFile(modeFile);
   if (current.runMode !== settings.runMode) return false;
-  return current.runMode === "feishu" ? current.feishuSourceUrl === settings.feishuSourceUrl : current.paidTopCount === settings.paidTopCount;
+  if (current.runMode !== "feishu") return current.paidTopCount === settings.paidTopCount;
+  const columns = normalizeFeishuColumns(settings.feishuDateColumn, settings.feishuBookIdColumn);
+  return current.feishuSourceUrl === settings.feishuSourceUrl
+    && current.feishuDateColumn === columns.dateColumn
+    && current.feishuBookIdColumn === columns.bookIdColumn;
 }
 
 function writeAtomic(file, text) {
@@ -232,7 +236,8 @@ async function runDedicatedMode(settings, {
     snapshot("运行中");
     let rows;
     if (settings.runMode === "feishu") {
-      rows = await readSource(settings.feishuSourceUrl, { today: startedDate });
+      const columns = normalizeFeishuColumns(settings.feishuDateColumn, settings.feishuBookIdColumn);
+      rows = await readSource(settings.feishuSourceUrl, { today: startedDate, ...columns });
     } else {
       browser = await open();
       rows = await readRanking(browser.page, browser.origin, settings.paidTopCount);

@@ -2,8 +2,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { dedicatedModeDirectory, isFeishuTime, millisecondsUntilNextFeishuCheck, runDedicatedMode } = require("../src/mode-runner");
+const { dedicatedModeDirectory, isFeishuTime, millisecondsUntilNextFeishuCheck, runDedicatedMode, stillUsesDedicatedMode } = require("../src/mode-runner");
 const { readPendingFeishu, removePendingFeishu, savePendingFeishu } = require("../src/pending-feishu");
+const { writeModeSettingsToFile } = require("../src/run-mode");
 
 const FEISHU = { runMode: "feishu", feishuSourceUrl: "https://test.feishu.cn/sheets/source" };
 const RANKING = { runMode: "paid-ranking", paidTopCount: 2 };
@@ -43,10 +44,12 @@ async function testFeishuGateAndOrdinaryIsolation() {
       root,
       now: () => current,
       open: async () => { browserOpened += 1; return OPENED; },
-      readSource: async (url, { today }) => {
+      readSource: async (url, { today, dateColumn, bookIdColumn }) => {
         scans += 1;
         assert.equal(url, FEISHU.feishuSourceUrl);
         assert.equal(today, CURRENT_DAY);
+        assert.equal(dateColumn, "B");
+        assert.equal(bookIdColumn, "F");
         return rows;
       },
       executeBook: async (id, context, { stateDirectory, force }) => {
@@ -75,6 +78,40 @@ async function testFeishuGateAndOrdinaryIsolation() {
     for (const file of ["seen_books.json", "failed_queue.json", "queue.json", "status_snapshot.json"]) {
       assert.equal(fs.readFileSync(path.join(root, file), "utf8"), sentinel);
     }
+  });
+}
+
+async function testFeishuColumnChangesStopCurrentScan() {
+  await withFixture(async (root) => {
+    const modeFile = path.join(root, "mode.json");
+    writeModeSettingsToFile(modeFile, FEISHU);
+    assert(stillUsesDedicatedMode(FEISHU, modeFile));
+
+    const selected = { ...FEISHU, feishuDateColumn: "A", feishuBookIdColumn: "E" };
+    writeModeSettingsToFile(modeFile, selected);
+    assert(stillUsesDedicatedMode(selected, modeFile));
+    writeModeSettingsToFile(modeFile, { ...selected, feishuDateColumn: "AA" });
+    assert(!stillUsesDedicatedMode(selected, modeFile));
+    writeModeSettingsToFile(modeFile, selected);
+    const attempts = [];
+    await runDedicatedMode(selected, {
+      root,
+      now: () => new Date(ON_TIME),
+      open: async () => OPENED,
+      readSource: async (url, options) => {
+        assert.equal(url, FEISHU.feishuSourceUrl);
+        assert.deepEqual(options, { today: CURRENT_DAY, dateColumn: "A", bookIdColumn: "E" });
+        return [row("151"), row("152")];
+      },
+      stillSelected: () => stillUsesDedicatedMode(selected, modeFile),
+      executeBook: async (id) => {
+        attempts.push(id);
+        writeModeSettingsToFile(modeFile, { ...selected, feishuBookIdColumn: "AF" });
+        return { outputCompleted: true };
+      },
+    });
+    assert.deepEqual(attempts, ["151"]);
+    assert.equal(progress(root, FEISHU.runMode).books["152"].status, "pending");
   });
 }
 
@@ -176,6 +213,7 @@ async function testRetryChecksFreshEligibility() {
 
 (async () => {
   await testFeishuGateAndOrdinaryIsolation();
+  await testFeishuColumnChangesStopCurrentScan();
   await testFeishuRecoveryOnlyIfCurrentAndToday();
   await testRankingCurrentLimitAndModeSwitch();
   await testRetryChecksFreshEligibility();

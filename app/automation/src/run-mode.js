@@ -4,8 +4,23 @@ const { rootDir, ensureDir } = require("./paths");
 
 const MODE_FILE = path.join(rootDir, "自动化模式.json");
 const RUN_MODES = ["normal", "feishu", "paid-ranking"];
+const DEFAULT_FEISHU_DATE_COLUMN = "B";
+const DEFAULT_FEISHU_BOOK_ID_COLUMN = "F";
 const DEFAULT_PAID_TOP_COUNT = 20;
 const MAX_PAID_TOP_COUNT = 2147483647;
+
+function normalizeColumn(value) {
+  const text = typeof value === "string" ? value.trim() : "";
+  return /^[A-Za-z]{1,3}$/.test(text) ? text.toUpperCase() : "";
+}
+
+function normalizeFeishuColumns(dateColumn, bookIdColumn) {
+  const date = normalizeColumn(dateColumn ?? DEFAULT_FEISHU_DATE_COLUMN);
+  const bookId = normalizeColumn(bookIdColumn ?? DEFAULT_FEISHU_BOOK_ID_COLUMN);
+  if (!date || !bookId) throw new Error("飞书日期列和书籍 ID 列须填写 1 至 3 个英文字母，如 A 或 AA。");
+  if (date === bookId) throw new Error("飞书日期列和书籍 ID 列不能相同。");
+  return { dateColumn: date, bookIdColumn: bookId };
+}
 
 function normalizeModeSettings(settings = {}) {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
@@ -22,10 +37,20 @@ function normalizeModeSettings(settings = {}) {
   if (runMode === "feishu" && !/^https:\/\/\S+$/i.test(feishuSourceUrl)) {
     throw new Error("飞书表格模式需要填写独立的 HTTPS 来源表链接。");
   }
+  const { dateColumn, bookIdColumn } = runMode === "feishu"
+    ? normalizeFeishuColumns(settings.feishuDateColumn, settings.feishuBookIdColumn)
+    : {
+      dateColumn: normalizeColumn(settings.feishuDateColumn) || DEFAULT_FEISHU_DATE_COLUMN,
+      bookIdColumn: normalizeColumn(settings.feishuBookIdColumn) || DEFAULT_FEISHU_BOOK_ID_COLUMN,
+    };
   const paidTopCount = settings.paidTopCount ?? DEFAULT_PAID_TOP_COUNT;
   const validTopCount = Number.isInteger(paidTopCount) && paidTopCount > 0 && paidTopCount <= MAX_PAID_TOP_COUNT;
   if (runMode === "paid-ranking" && !validTopCount) throw new Error("排行榜数量必须是正的 32 位整数。");
-  return { runMode, platformEnabled, fallbackEnabled, feishuSourceUrl, paidTopCount: validTopCount ? paidTopCount : DEFAULT_PAID_TOP_COUNT };
+  return {
+    runMode, platformEnabled, fallbackEnabled, feishuSourceUrl,
+    feishuDateColumn: dateColumn, feishuBookIdColumn: bookIdColumn,
+    paidTopCount: validTopCount ? paidTopCount : DEFAULT_PAID_TOP_COUNT,
+  };
 }
 
 function readModeSettingsFromFile(file = MODE_FILE) {
@@ -58,6 +83,7 @@ function modeText(settings) {
 module.exports = {
   MODE_FILE,
   modeText,
+  normalizeFeishuColumns,
   normalizeModeSettings,
   readModeSettingsFromFile,
   writeModeSettingsToFile,

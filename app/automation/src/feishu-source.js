@@ -1,6 +1,7 @@
 const { parseFeishuConfig, requestJson, resolveSpreadsheetToken } = require("./feishu-utils");
 const { readTextFile } = require("./paths");
 const { todayChinaDate } = require("./platform-utils");
+const { normalizeFeishuColumns } = require("./run-mode");
 const { formatChinaTime } = require("./status-utils");
 
 const FEISHU_CONFIG = "飞书接口和链接.txt";
@@ -113,8 +114,35 @@ async function resolveWorkbook(link, token, resolveSpreadsheet, description) {
   throw new Error("无法识别飞书" + description + "电子表格，请检查链接和应用访问权限");
 }
 
+function sourceColumns(valueRanges, sheetId, columns) {
+  const invalid = () => new Error("飞书来源单元格返回异常");
+  if (!Array.isArray(valueRanges) || valueRanges.length !== columns.length) throw invalid();
+  const result = new Map();
+  let revision;
+  for (const valueRange of valueRanges) {
+    if (valueRange?.range === "") continue; // An empty range has no values to match.
+    const range = typeof valueRange?.range === "string" ? valueRange.range.split("!") : [];
+    const match = /^([A-Z]{1,3})([1-9]\d*)?(?::([A-Z]{1,3})(?:[1-9]\d*)?)?$/.exec(range[1] || "");
+    const values = valueRange?.values ?? [];
+    if (range.length !== 2 || range[0] !== sheetId || !match || !Array.isArray(values)) throw invalid();
+    const [, column, row, endColumn = column] = match;
+    const startRow = row ? Number(row) : 1;
+    if (!columns.includes(column) || column !== endColumn || result.has(column) || !Number.isSafeInteger(startRow + values.length)) {
+      throw invalid();
+    }
+    if (Number.isInteger(valueRange.revision)) {
+      if (revision !== undefined && revision !== valueRange.revision) throw invalid();
+      revision = valueRange.revision;
+    }
+    result.set(column, { startRow, values });
+  }
+  return columns.map((column) => result.get(column) || { startRow: 1, values: [] });
+}
+
 async function readFeishuSourceBooks(sourceUrl, {
   today = todayChinaDate(),
+  dateColumn,
+  bookIdColumn,
   readConfig = () => readTextFile(FEISHU_CONFIG),
   request = requestJson,
   resolveSpreadsheet = resolveSpreadsheetToken,
@@ -122,6 +150,7 @@ async function readFeishuSourceBooks(sourceUrl, {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(today) || sourceDate(today) !== today) {
     throw new Error("飞书来源日期必须是有效的 YYYY-MM-DD 北京日期");
   }
+  const columns = normalizeFeishuColumns(dateColumn, bookIdColumn);
   const { fileLink, sheetId } = parseSourceLink(sourceUrl);
   const { appId, appSecret, link: targetLink } = parseFeishuConfig(readConfig());
   const credentials = requireSuccess(await request("POST", FEISHU_API + "/auth/v3/tenant_access_token/internal", null, {
@@ -145,19 +174,23 @@ async function readFeishuSourceBooks(sourceUrl, {
     if (!targetSheet?.sheet_id) throw new Error("无法识别飞书出书目标的工作表");
     if (targetSheet.sheet_id === sheet.sheet_id) throw new Error("飞书来源和出书目标不能是同一个工作表");
   }
-  const range = encodeURIComponent(`${sheet.sheet_id}!B:F`);
+  const requestedColumns = [columns.dateColumn, columns.bookIdColumn];
+  // One request keeps the two cells on the same sheet revision without fetching any intervening columns.
+  const ranges = requestedColumns.map((column) => `${sheet.sheet_id}!${column}1:${column}`).join(",");
   const result = requireSuccess(await request("GET",
-    `${FEISHU_API}/sheets/v2/spreadsheets/${encodedToken}/values/${range}?valueRenderOption=UnformattedValue`, token), "读取飞书来源书籍");
-  if (!result.data?.valueRange) throw new Error("飞书来源单元格返回异常");
-  const values = result.data.valueRange.values ?? [];
-  if (!Array.isArray(values)) throw new Error("飞书来源单元格返回异常");
+    `${FEISHU_API}/sheets/v2/spreadsheets/${encodedToken}/values_batch_get?ranges=${encodeURIComponent(ranges)}&valueRenderOption=UnformattedValue`,
+    token), "读取飞书来源书籍");
+  const [dates, ids] = sourceColumns(result.data?.valueRanges, sheet.sheet_id, requestedColumns);
 
   const books = [];
   const seen = new Set();
-  // B:F means B is the first returned cell and F is the fifth.
-  for (const row of values) {
-    if (!Array.isArray(row) || sourceDate(row[0]) !== today) continue;
-    const id = normalizeBookId(row[4]);
+  const firstRow = Math.max(dates.startRow, ids.startRow);
+  const endRow = Math.min(dates.startRow + dates.values.length, ids.startRow + ids.values.length);
+  for (let row = firstRow; row < endRow; row += 1) {
+    const dateCells = dates.values[row - dates.startRow];
+    const idCells = ids.values[row - ids.startRow];
+    if (!Array.isArray(dateCells) || !Array.isArray(idCells) || sourceDate(dateCells[0]) !== today) continue;
+    const id = normalizeBookId(idCells[0]);
     if (!id || seen.has(id)) continue;
     seen.add(id);
     books.push({ id, listedAt: today });

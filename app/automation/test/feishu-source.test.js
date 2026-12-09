@@ -15,7 +15,7 @@ const SHEETS = [
   { sheet_id: "first", index: 2, hidden: false },
 ];
 
-function fixture({ values = [], sheets = SHEETS, code = 0 } = {}) {
+function fixture({ values = [], valueRanges, sheets = SHEETS, code = 0 } = {}) {
   const calls = [];
   const options = {
     today: DAY,
@@ -32,10 +32,17 @@ function fixture({ values = [], sheets = SHEETS, code = 0 } = {}) {
       assert.strictEqual(method, "GET");
       assert.strictEqual(token, "test-token");
       if (parsed.pathname.endsWith("/sheets/query")) return { code: 0, data: { sheets } };
-      assert(parsed.pathname.startsWith("/open-apis/sheets/v2/spreadsheets/sourceBook/values/"));
+      assert.strictEqual(parsed.pathname, "/open-apis/sheets/v2/spreadsheets/sourceBook/values_batch_get");
       assert.strictEqual(parsed.searchParams.get("valueRenderOption"), "UnformattedValue");
       assert.strictEqual(body, undefined);
-      return { code, msg: "test service message", data: { valueRange: { values } } };
+      const ranges = parsed.searchParams.get("ranges").split(",");
+      return { code, msg: "test service message", data: {
+        valueRanges: valueRanges || ranges.map((range, index) => ({
+          range,
+          revision: 17,
+          values: values.map((row) => Array.isArray(row) ? [row[index * 4]] : null),
+        })),
+      } };
     },
   };
   return { options, calls };
@@ -113,7 +120,32 @@ async function testMixedDatesAndExactBookIds() {
   ].map((id) => ({ id, listedAt: DAY })));
   assert.strictEqual(calls.length, 3);
   assert(calls[1].url.pathname.includes("/sourceBook/sheets/query"));
-  assert(decodeURIComponent(calls[2].url.pathname).endsWith("/first!B:F"));
+  assert.strictEqual(calls[2].url.searchParams.get("ranges"), "first!B1:B,first!F1:F");
+}
+
+async function testConfiguredColumnsAlignBySheetRow() {
+  const aAndE = fixture({ valueRanges: [
+    { range: "first!E2:E5", revision: 17, values: [["90001"], ["21001"], ["90002"], ["21002"]] },
+    { range: "first!A3:A6", revision: 17, values: [[DAY], null, [DAY], [DAY]] },
+  ] });
+  assert.deepStrictEqual(await readFeishuSourceBooks(SOURCE, {
+    ...aAndE.options, dateColumn: " a ", bookIdColumn: " e ",
+  }), [{ id: "21001", listedAt: DAY }, { id: "21002", listedAt: DAY }]);
+  assert.strictEqual(aAndE.calls.at(-1).url.searchParams.get("ranges"), "first!A1:A,first!E1:E");
+
+  const reversed = fixture({ valueRanges: [
+    { range: "first!A8:A9", values: [["31002"], "31003"] },
+    { range: "first!ZZA7:ZZA9", values: [[DAY], [DAY], [DAY]] },
+  ] });
+  assert.deepStrictEqual(await readFeishuSourceBooks(SOURCE, {
+    ...reversed.options, dateColumn: "zza", bookIdColumn: "A",
+  }), [{ id: "31002", listedAt: DAY }]);
+  assert.strictEqual(reversed.calls.at(-1).url.searchParams.get("ranges"), "first!ZZA1:ZZA,first!A1:A");
+
+  const empty = fixture({ valueRanges: [{ range: "first!E3:E3", values: [["21001"]] }, { range: "" }] });
+  assert.deepStrictEqual(await readFeishuSourceBooks(SOURCE, {
+    ...empty.options, dateColumn: "A", bookIdColumn: "E",
+  }), []);
 }
 
 async function testExplicitSheetAndWikiSource() {
@@ -127,7 +159,7 @@ async function testExplicitSheetAndWikiSource() {
     },
     () => readFeishuSourceBooks(link + "?from=source&sheet=hidden#preview", options));
   assert.deepStrictEqual(books, [{ id: "456789", listedAt: DAY }]);
-  assert(decodeURIComponent(calls.at(-1).url.pathname).endsWith("/hidden!B:F"));
+  assert.strictEqual(calls.at(-1).url.searchParams.get("ranges"), "hidden!B1:B,hidden!F1:F");
 }
 
 async function testSheetErrorsAndReadFailure() {
@@ -156,7 +188,7 @@ async function testRejectsSameDestinationSheetButAllowsDifferentSheetInWorkbook(
     ...different.options,
     readConfig: () => config,
   }), [{ id: "456789", listedAt: DAY }]);
-  assert(decodeURIComponent(different.calls.at(-1).url.pathname).endsWith("/first!B:F"));
+  assert.strictEqual(different.calls.at(-1).url.searchParams.get("ranges"), "first!B1:B,first!F1:F");
 
   const hidden = fixture({ sheets: [{ sheet_id: "hidden", hidden: true }] });
   await assert.rejects(readFeishuSourceBooks(SOURCE + "?sheet=hidden", { ...hidden.options, readConfig: () => config }),
@@ -186,7 +218,15 @@ async function testCalendarDefaultsAndValidation() {
   const unused = fixture();
   await assert.rejects(readFeishuSourceBooks(SOURCE, { ...unused.options, today: "2026-02-30" }), /有效的 YYYY-MM-DD/);
   await assert.rejects(readFeishuSourceBooks("https://workspace.feishu.cn/base/notSheet", unused.options), /电子表格/);
+  await assert.rejects(readFeishuSourceBooks(SOURCE, { ...unused.options, dateColumn: "A1" }), /英文字母/);
+  await assert.rejects(readFeishuSourceBooks(SOURCE, { ...unused.options, dateColumn: "F" }), /不能相同/);
   assert.strictEqual(unused.calls.length, 0);
+
+  const inconsistent = fixture({ valueRanges: [
+    { range: "first!B1:B", revision: 18, values: [[today]] },
+    { range: "first!F1:F", revision: 19, values: [["123456"]] },
+  ] });
+  await assert.rejects(readFeishuSourceBooks(SOURCE, inconsistent.options), /飞书来源单元格返回异常/);
 }
 
 async function testInvalidApiResponseRejectsWithoutLeakingBody() {
@@ -202,6 +242,7 @@ async function testInvalidApiResponseRejectsWithoutLeakingBody() {
 
 (async () => {
   await testMixedDatesAndExactBookIds();
+  await testConfiguredColumnsAlignBySheetRow();
   await testExplicitSheetAndWikiSource();
   await testSheetErrorsAndReadFailure();
   await testRejectsSameDestinationSheetButAllowsDifferentSheetInWorkbook();

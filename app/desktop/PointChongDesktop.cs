@@ -45,6 +45,8 @@ internal sealed partial class MainForm : Form
     private readonly CheckBox fallback = new CheckBox { Text = "兜底链接出书", AutoSize = true };
     private readonly ComboBox runMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 146, AccessibleName = "运行模式" };
     private readonly TextBox feishuSource = new TextBox { Dock = DockStyle.Fill, AccessibleName = "飞书来源表链接" };
+    private readonly TextBox feishuDateColumn = NewFeishuColumnBox("日期列");
+    private readonly TextBox feishuBookIdColumn = NewFeishuColumnBox("书籍 ID 列");
     private readonly NumericUpDown paidTopCount = new NumericUpDown
     {
         Minimum = 1, Maximum = Int32.MaxValue, Value = 20, Width = 83, AccessibleName = "榜单名次数量",
@@ -70,6 +72,8 @@ internal sealed partial class MainForm : Form
     private bool savedFallback = true;
     private string savedRunMode = NormalMode;
     private string savedFeishuSource = "";
+    private string savedFeishuDateColumn = "B";
+    private string savedFeishuBookIdColumn = "F";
     private int savedPaidTopCount = 20;
     private bool modeAvailable;
     private bool updatingMode;
@@ -227,6 +231,8 @@ internal sealed partial class MainForm : Form
         fallback.CheckedChanged += delegate { if (!updatingMode) ShowModeNotice(); };
         runMode.SelectedIndexChanged += delegate { if (!updatingMode) ShowModeNotice(); };
         feishuSource.TextChanged += delegate { if (!updatingMode) ShowModeNotice(); };
+        feishuDateColumn.TextChanged += delegate { if (!updatingMode) ShowModeNotice(); };
+        feishuBookIdColumn.TextChanged += delegate { if (!updatingMode) ShowModeNotice(); };
         paidTopCount.ValueChanged += delegate { if (!updatingMode) ShowModeNotice(); };
         paidTopCount.TextChanged += delegate { if (!updatingMode) ShowModeNotice(); };
         RefreshMode();
@@ -251,6 +257,15 @@ internal sealed partial class MainForm : Form
         };
     }
 
+    private static TextBox NewFeishuColumnBox(string label)
+    {
+        return new TextBox
+        {
+            AccessibleName = label, CharacterCasing = CharacterCasing.Upper, Width = 48,
+            Margin = new Padding(0, 3, 12, 3),
+        };
+    }
+
     private Control CreateModeOptions()
     {
         modeOptionsHost = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 1, Margin = Padding.Empty };
@@ -269,12 +284,18 @@ internal sealed partial class MainForm : Form
         feishu.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         feishu.Controls.Add(new Label { Text = "飞书来源表", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         feishu.Controls.Add(feishuSource, 1, 0);
-        var hint = new Label
+        var columns = NewActionRow();
+        columns.Margin = new Padding(3, 0, 0, 0);
+        columns.Controls.Add(new Label { Text = "日期列", AutoSize = true, Margin = new Padding(0, 6, 6, 2) });
+        columns.Controls.Add(feishuDateColumn);
+        columns.Controls.Add(new Label { Text = "书籍 ID 列", AutoSize = true, Margin = new Padding(0, 6, 6, 2) });
+        columns.Controls.Add(feishuBookIdColumn);
+        columns.Controls.Add(new Label
         {
-            Text = "北京时间 10:30 后处理当天书籍 · B 列日期，F 列书籍 ID",
-            AutoSize = true, ForeColor = Muted, Margin = new Padding(3, 2, 0, 4),
-        };
-        feishu.Controls.Add(hint, 1, 1);
+            Text = "北京时间 10:30 后处理当天书籍",
+            AutoSize = true, ForeColor = Muted, Margin = new Padding(0, 6, 0, 4),
+        });
+        feishu.Controls.Add(columns, 1, 1);
         feishuModeOptions = feishu;
 
         var ranking = NewActionRow();
@@ -444,7 +465,9 @@ internal sealed partial class MainForm : Form
     private bool HasModeEdits()
     {
         return platform.Checked != savedPlatform || fallback.Checked != savedFallback || SelectedRunMode() != savedRunMode ||
-            feishuSource.Text.Trim() != savedFeishuSource || TopCount() != savedPaidTopCount;
+            feishuSource.Text.Trim() != savedFeishuSource || TopCount() != savedPaidTopCount ||
+            NormalizeFeishuColumn(feishuDateColumn.Text) != savedFeishuDateColumn ||
+            NormalizeFeishuColumn(feishuBookIdColumn.Text) != savedFeishuBookIdColumn;
     }
 
     private string SelectedRunMode()
@@ -467,6 +490,18 @@ internal sealed partial class MainForm : Form
         return Int32.TryParse(paidTopCount.Text, out count) && count > 0 ? count : 0;
     }
 
+    private static string NormalizeFeishuColumn(string column)
+    {
+        return column.Trim().ToUpperInvariant();
+    }
+
+    private static string ReadModeColumn(Dictionary<string, object> mode, string key, string defaultColumn)
+    {
+        object value;
+        return mode.TryGetValue(key, out value) && value != null
+            ? NormalizeFeishuColumn(value as string ?? "") : defaultColumn;
+    }
+
     private void RefreshMode()
     {
         var mode = ReadObject(Path.Combine(root, "自动化模式.json"));
@@ -480,6 +515,8 @@ internal sealed partial class MainForm : Form
             savedRunMode = storedMode == FeishuMode || storedMode == PaidRankingMode ? storedMode : NormalMode;
             modeAvailable = storedMode.Length == 0 || storedMode == savedRunMode;
             savedFeishuSource = ReadString(mode, "feishuSourceUrl").Trim();
+            savedFeishuDateColumn = ReadModeColumn(mode, "feishuDateColumn", "B");
+            savedFeishuBookIdColumn = ReadModeColumn(mode, "feishuBookIdColumn", "F");
             var count = ReadCount(mode, "paidTopCount").GetValueOrDefault();
             savedPaidTopCount = count > 0 ? count : 20;
         }
@@ -489,6 +526,8 @@ internal sealed partial class MainForm : Form
         fallback.Checked = savedFallback;
         runMode.SelectedIndex = savedRunMode == FeishuMode ? 1 : savedRunMode == PaidRankingMode ? 2 : 0;
         if (feishuSource.Text != savedFeishuSource) feishuSource.Text = savedFeishuSource;
+        if (feishuDateColumn.Text != savedFeishuDateColumn) feishuDateColumn.Text = savedFeishuDateColumn;
+        if (feishuBookIdColumn.Text != savedFeishuBookIdColumn) feishuBookIdColumn.Text = savedFeishuBookIdColumn;
         if (paidTopCount.Value != savedPaidTopCount) paidTopCount.Value = savedPaidTopCount;
         updatingMode = false;
         ShowModeNotice();
@@ -533,6 +572,11 @@ internal sealed partial class MainForm : Form
             var sheet = Regex.Match(link.Query, @"(?:\?|&)sheet(?:=([^&]*))?(?:&|$)");
             if (sheet.Success && String.IsNullOrWhiteSpace(Uri.UnescapeDataString(sheet.Groups[1].Value.Replace("+", " "))))
                 return "飞书链接中的工作表参数为空";
+            var dateColumn = NormalizeFeishuColumn(feishuDateColumn.Text);
+            var bookIdColumn = NormalizeFeishuColumn(feishuBookIdColumn.Text);
+            if (!Regex.IsMatch(dateColumn, @"\A[A-Z]{1,3}\z")) return "日期列请填写 A 到 ZZZ 的列字母";
+            if (!Regex.IsMatch(bookIdColumn, @"\A[A-Z]{1,3}\z")) return "书籍 ID 列请填写 A 到 ZZZ 的列字母";
+            if (dateColumn == bookIdColumn) return "日期列和书籍 ID 列不能相同";
         }
         return null;
     }
@@ -555,6 +599,8 @@ internal sealed partial class MainForm : Form
             values["platformEnabled"] = platform.Checked;
             values["fallbackEnabled"] = fallback.Checked;
             values["feishuSourceUrl"] = feishuSource.Text.Trim();
+            values["feishuDateColumn"] = NormalizeFeishuColumn(feishuDateColumn.Text);
+            values["feishuBookIdColumn"] = NormalizeFeishuColumn(feishuBookIdColumn.Text);
             values["paidTopCount"] = TopCount() > 0 ? TopCount() : savedPaidTopCount;
             File.WriteAllText(temporary, json.Serialize(values), new UTF8Encoding(false));
             if (File.Exists(file)) File.Replace(temporary, file, null);
