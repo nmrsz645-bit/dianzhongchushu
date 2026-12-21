@@ -26,6 +26,14 @@ function ownerExited(pid) {
   }
 }
 
+// Windows may expose a short name or a redirected parent for the installation.
+// Normalize the app root only. Its data subdirectories must still be real directories.
+function appDirectory() {
+  const stat = fs.lstatSync(rootDir);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+  return fs.realpathSync.native(rootDir);
+}
+
 // Only visit the app's known output locations, one directory at a time.
 // Never follow a junction, remove a directory, or treat every .tmp as disposable.
 function cleanExpired(now = Date.now()) {
@@ -85,7 +93,7 @@ function cleanExpired(now = Date.now()) {
     }
   }
 
-  const root = directory(rootDir, ".");
+  const root = attempt(appDirectory, null);
   const automation = directory(root, "automation");
   const logs = directory(automation, "logs");
   for (const name of names(logs)) {
@@ -117,7 +125,9 @@ function runCleanup() {
   try {
     const { removed, errors } = cleanExpired();
     if (!removed && !errors) return;
-    const logs = path.join(rootDir, "automation", "logs");
+    const root = appDirectory();
+    if (!root) return;
+    const logs = path.join(root, "automation", "logs");
     if (!fs.lstatSync(logs, { throwIfNoEntry: false })?.isDirectory()) return;
     const file = path.join(logs, logFileNameForDate());
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });

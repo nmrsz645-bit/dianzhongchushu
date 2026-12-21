@@ -87,7 +87,7 @@ async function testLinksAndLockedFiles() {
     const outside = put("../other/123-" + old + ".txt");
     fs.symlinkSync(path.dirname(outside), file("automation/failed"), "junction");
     const linked = put("../other/tag_cache.json");
-    const locked = put(logs + "run-2026-12-04.log");
+    const locked = fs.realpathSync.native(put(logs + "run-2026-12-04.log"));
     put(logs + "watchdog-2026-12-04.log");
     fs.linkSync(linked, file(logs + "run-2026-12-05.log"));
     const unlink = fs.unlinkSync;
@@ -104,6 +104,26 @@ async function testLinksAndLockedFiles() {
     assert(fs.existsSync(outside));
     assert(fs.existsSync(file(logs + "run-2026-12-05.log")));
     assert.equal(cleanExpired(now).removed, 1);
+  });
+}
+
+async function testRedirectedParent() {
+  await fixture(({ src, put, file }) => {
+    const parent = path.dirname(file("."));
+    const alias = path.join(parent, "redirected");
+    const actual = path.join(parent, "installation");
+    fs.mkdirSync(actual);
+    fs.symlinkSync(actual, alias, "junction");
+    const paths = require(path.join(src, "paths"));
+    const cleanup = require.resolve(path.join(src, "cleanup"));
+    paths.rootDir = path.join(alias, "app");
+    delete require.cache[cleanup];
+    const oldLog = put("../installation/app/" + logs + "run-2026-12-05.log");
+    const novel = put("../installation/app/小说原文/保留.txt");
+    const { cleanExpired } = require(cleanup);
+    assert.deepEqual(cleanExpired(now), { removed: 1, errors: 0 });
+    assert(!fs.existsSync(oldLog));
+    assert(fs.existsSync(novel));
   });
 }
 
@@ -142,6 +162,7 @@ async function testAutomaticRun() {
 (async () => {
   await testScope();
   await testLinksAndLockedFiles();
+  await testRedirectedParent();
   await testAutomaticRun();
   console.log("cleanup tests passed");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
