@@ -119,6 +119,7 @@ function Check-CoreScripts {
     $scripts = @(
       "src\state.js",
       "src\logger.js",
+      "src\cleanup.js",
       "src\settings.js",
       "src\status-utils.js",
       "src\browser.js",

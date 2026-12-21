@@ -5,6 +5,7 @@ const { execFile } = require("child_process");
 const { promisify } = require("util");
 const { setTimeout: delay } = require("timers/promises");
 const { chromeProfileDir, dataDir, ensureDir } = require("./paths");
+const { startAutomaticCleanup } = require("./cleanup");
 
 const currentTask = new AsyncLocalStorage();
 const runFile = promisify(execFile);
@@ -156,6 +157,8 @@ async function withBrowserTask(kind, run, { directory = dataDir, chromeBusy = pr
   const outer = currentTask.getStore();
   if (outer?.holding) return run(outer.task);
 
+  // All real jobs pass through here, including quiet Feishu rounds and BAT launches.
+  if (directory === dataDir) startAutomaticCleanup();
   const db = openQueue(directory);
   let id;
   try {

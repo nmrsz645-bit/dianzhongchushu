@@ -58,6 +58,7 @@ internal sealed partial class MainForm : Form
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
     private readonly ToolTip statusTip = new ToolTip();
     private readonly Timer timer = new Timer { Interval = 5000 };
+    private DateTime nextCleanupUtc = DateTime.MinValue;
     private Button saveModeButton;
     private TableLayoutPanel healthPanel;
     private TabControl tabs;
@@ -236,7 +237,8 @@ internal sealed partial class MainForm : Form
         paidTopCount.ValueChanged += delegate { if (!updatingMode) ShowModeNotice(); };
         paidTopCount.TextChanged += delegate { if (!updatingMode) ShowModeNotice(); };
         RefreshMode();
-        timer.Tick += delegate { RefreshUi(); };
+        Shown += delegate { CheckCleanup(); };
+        timer.Tick += delegate { CheckCleanup(); RefreshUi(); };
         FormClosed += delegate
         {
             timer.Dispose();
@@ -427,6 +429,20 @@ internal sealed partial class MainForm : Form
     {
         using (var process = LaunchNode(script, arguments))
             if (process != null) RefreshUi();
+    }
+
+    private void CheckCleanup()
+    {
+        var now = DateTime.UtcNow;
+        if (now < nextCleanupUtc) return;
+        nextCleanupUtc = now.AddHours(1);
+        var script = Path.Combine(automation, "src", "cleanup.js");
+        if (!File.Exists(node) || !File.Exists(script)) return;
+        try
+        {
+            using (var process = Process.Start(NewProcess(node, "\"" + script + "\"", false))) { }
+        }
+        catch (System.ComponentModel.Win32Exception) { }
     }
 
     private Process LaunchNode(string script, string arguments)

@@ -2,6 +2,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+// Exercise the runner without creating or changing the user's daily log during self-check.
+const logger = require.resolve("../src/logger");
+require.cache[logger] = { id: logger, filename: logger, loaded: true, exports: { log: () => {} } };
 const { dedicatedModeDirectory, isFeishuTime, millisecondsUntilNextFeishuCheck, runDedicatedMode, stillUsesDedicatedMode } = require("../src/mode-runner");
 const { readPendingFeishu, removePendingFeishu, savePendingFeishu } = require("../src/pending-feishu");
 const { writeModeSettingsToFile } = require("../src/run-mode");
